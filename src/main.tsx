@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 
 type Member = { id: string; name: string; role: 'editor' | 'admin' };
-type Ingredient = { name: string; quantity: number | null; unit: string; note: string; glutenFreeRequired?: boolean };
+type Ingredient = { name: string; quantity: number | null; unit: string; note: string;
+  glutenFreeRequired?: boolean; purchaseQty?: number | null; purchaseUnit?: string };
 type Recipe = any;
 
 const token = () => localStorage.getItem('fr_device_token') || '';
@@ -20,6 +21,34 @@ function fmtQty(q: number | null): string {
   const whole = Math.floor(q); const rem = q - whole;
   for (const [v, s] of frac) if (Math.abs(rem - v) < 0.04) return (whole ? `${whole} ` : '') + s;
   return String(Math.round(q * 100) / 100);
+}
+/* Purchase relevance: shopping popup shows only numeric purchase quantities.
+   Cooking measures (spoon/cup) never appear there or in the OurGroceries
+   note. purchaseQty=null => item listed with no portion at all. */
+const COOKING_UNITS = new Set(['כף', 'כפות', 'כפית', 'כפיות', 'כוס', 'כוסות', 'קורט', 'חופן']);
+const PURCHASE_UNITS = new Set(['יחידה', 'יחידות', 'חבילה', 'חבילות', 'קופסה', 'קופסאות', 'צרור',
+  'גביע', 'שקית', 'בקבוק', 'צנצנת', 'ראש', 'ראשים', 'גבעולים', 'ענפים', 'ק"ג', 'קג', 'ליטר']);
+function derivePurchase(ing: Ingredient): { qty: number | null; unit: string } {
+  if (ing.purchaseQty !== undefined)
+    return ing.purchaseQty != null && ing.purchaseQty > 0 && !COOKING_UNITS.has(ing.purchaseUnit || '')
+      ? { qty: ing.purchaseQty, unit: ing.purchaseUnit || 'יחידות' } : { qty: null, unit: '' };
+  const q = ing.quantity; const unit = (ing.unit || '').trim();
+  if (q == null || !(q > 0) || COOKING_UNITS.has(unit)) return { qty: null, unit: '' };
+  if (unit === 'גרם') return q >= 50 ? { qty: q, unit } : { qty: null, unit: '' };
+  if (unit === 'מ"ל') return q >= 100 ? { qty: q, unit } : { qty: null, unit: '' };
+  if (PURCHASE_UNITS.has(unit)) return { qty: Math.ceil(q), unit };
+  return { qty: null, unit: '' };
+}
+/* Scale a purchase quantity with servings, rounding UP to buyable amounts:
+   whole packs/units, 50g steps (100g above 500), half-kilo/litre steps. */
+function scalePurchase(qty: number, unit: string, factor: number): number {
+  const raw = qty * factor;
+  if (unit === 'גרם' || unit === 'מ"ל') {
+    const step = raw >= 500 ? 100 : 50;
+    return Math.ceil(raw / step) * step;
+  }
+  if (unit === 'ק"ג' || unit === 'קג' || unit === 'ליטר') return Math.ceil(raw * 2) / 2;
+  return Math.ceil(raw);
 }
 const CATEGORIES = ['מאפים', 'מרקים', 'קינוחים', 'עיקריות', 'סלטים', 'אחר'];
 const CATEGORY_COLORS: Record<string, string> = {
@@ -207,7 +236,7 @@ function App() {
         <RecipeForm initial={current} onCancel={() => setView(current ? 'recipe' : 'list')}
           onSaved={async (id: string) => { await loadRecipes(); openRecipe(id); }} />
       )}
-      {view === 'family' && member?.role === 'admin' && <FamilyView setNotice={setNotice} />}
+      {view === 'family' && member?.role === 'admin' && <FamilyView member={member} setNotice={setNotice} />}
       {view === 'profile' && member && <ProfileView member={member} setMember={setMember} setNotice={setNotice} />}
       <footer>צפייה פתוחה לכולם · עריכה ושליחה לרשימת הקניות דורשות מכשיר רשום</footer>
     </div>
@@ -407,25 +436,41 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
 
 function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close, onFeedback }: any) {
   const initial = useMemo(() => {
+    const gfAdaptation = !!adaptation && /ללא גלוטן/.test(adaptation.name);
     const items = recipe.ingredients.map((ing: Ingredient) => {
       const ch = adaptation?.changes?.find((x: any) => ing.name.includes(x.ingredient) || x.ingredient.includes(ing.name));
-      const name = ch ? ch.replacement : ing.name;
-      const portion = ing.quantity != null ? `${fmtQty(ing.quantity * factor)} ${ing.unit}`.trim() : '';
-      const gf = ing.glutenFreeRequired || (adaptation && /ללא גלוטן/.test(adaptation.name) && ch);
-      return { name, note: [portion, gf ? 'ללג' : ''].filter(Boolean).join(' · '), include: true };
+      // Clean purchase name; in the GF version the badge + ללג note carry the
+      // gluten-free requirement, not a long replacement sentence.
+      const name = gfAdaptation && ch ? ing.name : ch ? ch.replacement : ing.name;
+      const purchase = derivePurchase(ing);
+      const purchaseQty = purchase.qty != null ? scalePurchase(purchase.qty, purchase.unit, factor) : null;
+      // GF marking only on gluten-relevant items, and only in a GF context:
+      // the GF adaptation, or a recipe that is inherently gluten-free.
+      const gf = (ing.glutenFreeRequired && (gfAdaptation || recipe.glutenFree)) || (gfAdaptation && !!ch);
+      return { name, purchaseQty, purchaseUnit: purchase.unit, gf, include: true };
     });
     if (freezeMode && recipe.freeze?.supplies?.length)
-      recipe.freeze.supplies.forEach((s: string) => items.push({ name: s, note: 'להקפאה', include: true }));
+      recipe.freeze.supplies.forEach((s: string) =>
+        items.push({ name: s, purchaseQty: null, purchaseUnit: '', gf: false, include: true }));
     return items;
   }, []);
   const [items, setItems] = useState(initial);
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  /* Note sent to OurGroceries: numeric purchase portion and/or ללג, nothing
+     else. Items with no purchase portion get no portion text at all. */
+  const noteFor = (it: any) => [
+    it.purchaseQty != null && it.purchaseQty > 0 ? `${it.purchaseQty} ${it.purchaseUnit}`.trim() : '',
+    it.gf ? 'ללג' : '',
+  ].filter(Boolean).join(' · ');
+  const patch = (i: number, fields: any) =>
+    setItems(items.map((x: any, j: number) => j === i ? { ...x, ...fields } : x));
   const send = async () => {
     setBusy(true);
     try {
       const j = await api(`/api/recipes/${recipe.id}/shopping`, { method: 'POST',
-        body: JSON.stringify({ items: items.filter((i: any) => i.include) }) });
+        body: JSON.stringify({ items: items.filter((i: any) => i.include)
+          .map((i: any) => ({ name: i.name, note: noteFor(i) })) }) });
       setResult(j);
       onFeedback('ok', j.mocked ? j.message
         : `נשלחו ${j.added} פריטים לרשימת הקניות${j.skippedDuplicates ? `, ${j.skippedDuplicates} כפילויות דולגו` : ''}`);
@@ -436,21 +481,33 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
     setBusy(false);
   };
   const copyList = () => {
-    const text = items.filter((i: any) => i.include).map((i: any) => i.note ? `${i.name} (${i.note})` : i.name).join('\n');
+    const text = items.filter((i: any) => i.include)
+      .map((i: any) => noteFor(i) ? `${i.name} (${noteFor(i)})` : i.name).join('\n');
     navigator.clipboard.writeText(text).then(() => { setResult({ ok: true, mocked: true, message: 'הרשימה הועתקה' }); onFeedback('ok', 'הרשימה הועתקה'); });
   };
   return (
     <div className="modal-bg"><div className="modal wide">
       <h2>לרשימת הקניות · {recipe.title} · {servings} {recipe.servingsUnit}{freezeMode ? ' · מצב הקפאה' : ''}</h2>
-      <p className="muted">נשלח ל-OurGroceries, רשימת Shopping List. הכמות והערת ללג נכנסות להערת הפריט.</p>
+      <p className="muted">נשלח ל-OurGroceries, רשימת Shopping List. מוצגות רק כמויות קנייה מספריות;
+        פריטים בלי כמות קנייה רלוונטית מופיעים בלי כמות. סימון ללא גלוטן מופיע רק ליד פריטים רלוונטיים,
+        והערת ללג נכנסת להערת הפריט.</p>
       {items.map((it: any, i: number) => (
         <div className="shop-row" key={i}>
-          <input type="checkbox" checked={it.include} onChange={(e) =>
-            setItems(items.map((x: any, j: number) => j === i ? { ...x, include: e.target.checked } : x))} />
-          <input value={it.name} onChange={(e) =>
-            setItems(items.map((x: any, j: number) => j === i ? { ...x, name: e.target.value } : x))} />
-          <input value={it.note} placeholder="הערה" onChange={(e) =>
-            setItems(items.map((x: any, j: number) => j === i ? { ...x, note: e.target.value } : x))} />
+          <input type="checkbox" checked={it.include} aria-label={`לכלול את ${it.name}`}
+            onChange={(e) => patch(i, { include: e.target.checked })} />
+          <span className="shop-name">
+            <input value={it.name} onChange={(e) => patch(i, { name: e.target.value })} />
+            {it.gf && <span className="gf-badge" title="חייב להיות מסומן במפורש ללא גלוטן">
+              <span aria-hidden="true">🚫🌾</span> ללא גלוטן</span>}
+          </span>
+          {it.purchaseQty != null
+            ? <span className="shop-qty">
+                <input type="number" min="0" step="any" value={it.purchaseQty}
+                  aria-label={`כמות קנייה של ${it.name}`}
+                  onChange={(e) => patch(i, { purchaseQty: e.target.value === '' ? null : Number(e.target.value) })} />
+                <span className="shop-unit">{it.purchaseUnit}</span>
+              </span>
+            : <span className="shop-qty-none" aria-hidden="true" />}
         </div>
       ))}
       {result && <div className={result.ok ? 'ok-box' : 'err-box'}>
@@ -470,7 +527,9 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
   const [f, setF] = useState<any>(initial ? {
     ...initial,
     ingredientsText: initial.ingredients.map((i: Ingredient) =>
-      [i.name, i.quantity ?? '', i.unit, i.note, i.glutenFreeRequired ? 'ללג' : ''].join(' | ')).join('\n'),
+      [i.name, i.quantity ?? '', i.unit, i.note, i.glutenFreeRequired ? 'ללג' : '',
+       i.purchaseQty === undefined ? '' : i.purchaseQty === null ? '-' : i.purchaseQty,
+       i.purchaseUnit || ''].join(' | ')).join('\n'),
     stepsText: initial.steps.join('\n'),
     adaptationsText: (initial.adaptations || []).map((a: any) =>
       [a.name, a.description, ...(a.changes || []).map((ch: any) => `${ch.ingredient} => ${ch.replacement} :: ${ch.reason}`)].join('\n')).join('\n---\n'),
@@ -488,9 +547,13 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
   const setFreeze = (k: string, v: any) => setF({ ...f, freeze: { ...f.freeze, [k]: v } });
   const save = async () => {
     const ingredients = f.ingredientsText.split('\n').filter(Boolean).map((line: string) => {
-      const [name, quantity, unit, note, gf] = line.split('|').map((s) => s.trim());
+      const [name, quantity, unit, note, gf, purchaseQty, purchaseUnit] =
+        line.split('|').map((s) => s.trim());
       return { name, quantity: quantity ? Number(quantity) : null, unit: unit || '', note: note || '',
-        glutenFreeRequired: gf === 'ללג' };
+        glutenFreeRequired: gf === 'ללג',
+        // purchase: number+unit, '-' = no purchase portion, empty = derive
+        ...(purchaseQty === '-' ? { purchaseQty: null, purchaseUnit: '' }
+          : purchaseQty ? { purchaseQty: Number(purchaseQty), purchaseUnit: purchaseUnit || '' } : {}) };
     });
     const adaptations = f.adaptationsText.trim() ? f.adaptationsText.split('\n---\n').map((block: string) => {
       const lines = block.split('\n').filter(Boolean);
@@ -552,9 +615,12 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
         <label><input type="checkbox" checked={f.glutenFree} onChange={(e) => set('glutenFree', e.target.checked)} /> ללא גלוטן</label>
         <label><input type="checkbox" checked={f.vegetarian} onChange={(e) => set('vegetarian', e.target.checked)} /> צמחוני</label>
       </div>
-      <label>מרכיבים (שורה לכל מרכיב: שם | כמות | יחידה | הערה | ללג)
+      <label>מרכיבים (שורה לכל מרכיב: שם | כמות | יחידה | הערה | ללג | כמות קנייה | יחידת קנייה)
         <textarea rows={8} value={f.ingredientsText} onChange={(e) => set('ingredientsText', e.target.value)}
-          placeholder={'קמח | 2 | כוסות |\nביצים | 3 | יחידות |'} /></label>
+          placeholder={'פירורי לחם | 1.5 | כוסות | | ללג | 1 | חבילה\nביצים | 3 | יחידות | | | 3 | יחידות\nמלח | 1 | כפית | | | - |'} /></label>
+      <p className="muted">כמות קנייה היא המספר שמופיע בעגלת הקניות (למשל 1 חבילה, 500 גרם).
+        ״-״ פירושו בלי כמות קנייה, כמו מלח או תבלינים בכפית. ריק = חישוב אוטומטי מהכמות.
+        ״ללג״ מסמן פריט שחייב להיות ללא גלוטן בגרסה ללא גלוטן.</p>
       <label>שלבי הכנה (שורה לכל שלב)<textarea rows={6} value={f.stepsText} onChange={(e) => set('stepsText', e.target.value)} /></label>
       <label>הנחיות כשמשנים כמות מנות<textarea value={f.scalingGuidance} onChange={(e) => set('scalingGuidance', e.target.value)} /></label>
       <label>התאמות (שם, תיאור, ואז שורות: מרכיב =&gt; תחליף :: סיבה; הפרדה בין התאמות ב----)
@@ -575,13 +641,18 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
   );
 }
 
-function FamilyView({ setNotice }: any) {
+function FamilyView({ member, setNotice }: any) {
   const [members, setMembers] = useState<any[]>([]);
   const [activity, setActivity] = useState<any[]>([]);
   const [og, setOg] = useState<any>(null);
   const [storage, setStorage] = useState<any>(null);
-  const [newName, setNewName] = useState(''); const [newRole, setNewRole] = useState('editor');
   const [shownToken, setShownToken] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [newName, setNewName] = useState(''); const [newRole, setNewRole] = useState('editor');
+  const [newInvite, setNewInvite] = useState('');
+  const [codeFor, setCodeFor] = useState<any>(null); // {name, link}
+  const [removeFor, setRemoveFor] = useState<any>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
   const load = async () => {
     setMembers((await api('/api/admin/members')).members);
     setActivity((await api('/api/admin/activity')).activity);
@@ -590,49 +661,142 @@ function FamilyView({ setNotice }: any) {
   };
   useEffect(() => { load().catch((e) => setNotice(e.message)); }, []);
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setNotice('הועתק'));
+  const adminCount = members.filter((m) => m.role === 'admin').length;
+  const lastLoginText = (m: any) => m.lastLogin
+    ? new Date(m.lastLogin).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })
+    : 'טרם התחבר';
+  const generateCode = async (m: any) => {
+    try {
+      const j = await api(`/api/admin/members/${m.id}/invite`, { method: 'POST' });
+      setCodeFor({ name: m.name, link: j.inviteLink }); load();
+    } catch (e: any) { setNotice(e.message); }
+  };
   return (
     <main>
-      <h1>משפחה וניהול</h1>
-      <section className="panel"><h2>חבר חדש</h2>
-        <div className="row">
-          <input placeholder="שם" value={newName} onChange={(e) => setNewName(e.target.value)} />
-          <select value={newRole} onChange={(e) => setNewRole(e.target.value)}>
-            <option value="editor">עורך</option><option value="admin">מנהל</option></select>
-          <button className="primary" onClick={async () => {
-            const j = await api('/api/admin/members', { method: 'POST', body: JSON.stringify({ name: newName, role: newRole }) });
-            setNewName(''); await load(); copy(j.inviteLink); setNotice('החבר נוסף וקישור ההזמנה החד-פעמי הועתק');
-          }}>הוספה + קישור הזמנה</button>
+      <div className="row spread">
+        <h1>משפחה וניהול</h1>
+        <button className="primary" onClick={() => { setAddOpen(true); setNewInvite(''); setNewName(''); setNewRole('editor'); }}>
+          + הוספת חבר</button>
+      </div>
+      <p className="muted">העמוד הזה גלוי למנהלים בלבד.</p>
+      <section className="panel">
+        <div className="table-wrap">
+          <table className="members-table">
+            <thead><tr>
+              <th>שם</th><th>תפקיד</th><th>התחברות אחרונה</th><th>מכשירים</th><th>פעולות</th>
+            </tr></thead>
+            <tbody>
+              {members.map((m) => (
+                <React.Fragment key={m.id}>
+                  <tr>
+                    <td><strong>{m.name}</strong>{m.id === member.id && <span className="muted"> (אני)</span>}</td>
+                    <td>
+                      <select value={m.role} aria-label={`תפקיד של ${m.name}`} onChange={async (e) => {
+                        try {
+                          await api(`/api/admin/members/${m.id}`, { method: 'PUT', body: JSON.stringify({ role: e.target.value }) });
+                        } catch (err: any) { setNotice(err.message); }
+                        load();
+                      }}><option value="editor">עורך</option><option value="admin">מנהל</option></select>
+                    </td>
+                    <td>{lastLoginText(m)}</td>
+                    <td>{m.deviceCount}</td>
+                    <td><div className="row table-actions">
+                      <button onClick={() => generateCode(m)}>הפקת קוד</button>
+                      <button className="danger" disabled={m.id === member.id}
+                        title={m.id === member.id ? 'אי אפשר להסיר את עצמך' : `הסרת ${m.name}`}
+                        onClick={() => setRemoveFor(m)}>הסרה</button>
+                      <button aria-expanded={expanded === m.id}
+                        onClick={() => setExpanded(expanded === m.id ? null : m.id)}>
+                        {expanded === m.id ? 'סגירת פרטים' : 'פרטים'}</button>
+                    </div></td>
+                  </tr>
+                  {expanded === m.id && (
+                    <tr className="member-details"><td colSpan={5}>
+                      <p className="muted">מכשירים רשומים: {m.deviceCount}</p>
+                      {m.devices.map((d: any) => <div className="row" key={d.id}>
+                        <span className="muted">{d.label || 'מכשיר'} · נרשם {new Date(d.created_at).toLocaleDateString('he-IL')}
+                          {d.last_seen_at ? ` · נראה לאחרונה ${new Date(d.last_seen_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : ''}</span>
+                        <button onClick={async () => { await api(`/api/admin/devices/${d.id}`, { method: 'DELETE' }); load(); }}>ניתוק</button>
+                      </div>)}
+                      {m.inviteLink
+                        ? <div className="row"><span>קישור הזמנה ממתין (חד-פעמי):</span>
+                            <button onClick={() => copy(m.inviteLink)}>העתקה</button></div>
+                        : <p className="muted">אין קישור הזמנה ממתין. ״הפקת קוד״ יוצר קישור חד-פעמי למכשיר נוסף.</p>}
+                      <div className="row">
+                        <span>טוקני Muse: {m.apiTokens.length}</span>
+                        <button onClick={async () => {
+                          const j = await api(`/api/admin/members/${m.id}/api-token`, { method: 'POST', body: JSON.stringify({ label: 'Muse' }) });
+                          setShownToken(j.token); load();
+                        }}>יצירת טוקן Muse</button>
+                        {m.apiTokens.map((t: any) => <button key={t.id} onClick={async () => {
+                          await api(`/api/admin/api-tokens/${t.id}`, { method: 'DELETE' }); load();
+                        }}>ביטול טוקן ({t.label})</button>)}
+                      </div>
+                    </td></tr>
+                  )}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
-      {members.map((m) => (
-        <section className="panel" key={m.id}>
-          <div className="row spread"><strong>{m.name}</strong>
-            <select value={m.role} onChange={async (e) => {
-              await api(`/api/admin/members/${m.id}`, { method: 'PUT', body: JSON.stringify({ role: e.target.value }) }); load();
-            }}><option value="editor">עורך</option><option value="admin">מנהל</option></select></div>
-          <p className="muted">מכשירים רשומים: {m.devices.length}</p>
-          {m.devices.map((d: any) => <div className="row" key={d.id}>
-            <span className="muted">{d.label || 'מכשיר'} · {new Date(d.created_at).toLocaleDateString('he-IL')}</span>
-            <button onClick={async () => { await api(`/api/admin/devices/${d.id}`, { method: 'DELETE' }); load(); }}>ניתוק</button>
-          </div>)}
-          {m.inviteLink
-            ? <div className="row"><span>קישור הזמנה ממתין (חד-פעמי):</span>
-                <button onClick={() => copy(m.inviteLink)}>העתקה</button>
-                <button onClick={async () => { const j = await api(`/api/admin/members/${m.id}/invite`, { method: 'POST' }); copy(j.inviteLink); load(); }}>יצירת קישור חדש</button></div>
-            : <button onClick={async () => { const j = await api(`/api/admin/members/${m.id}/invite`, { method: 'POST' }); copy(j.inviteLink); load(); setNotice('קישור הזמנה חדש הועתק'); }}>
-                קישור הזמנה למכשיר נוסף</button>}
+
+      {addOpen && (
+        <div className="modal-bg"><div className="modal">
+          <h2>הוספת חבר</h2>
+          {!newInvite ? <>
+            <label>שם<input value={newName} onChange={(e) => setNewName(e.target.value)} autoFocus /></label>
+            <label>תפקיד<select value={newRole} onChange={(e) => setNewRole(e.target.value)}>
+              <option value="editor">עורך</option><option value="admin">מנהל</option></select></label>
+            <div className="row">
+              <button className="primary" disabled={!newName.trim()} onClick={async () => {
+                try {
+                  const j = await api('/api/admin/members', { method: 'POST', body: JSON.stringify({ name: newName, role: newRole }) });
+                  setNewInvite(j.inviteLink); load();
+                } catch (e: any) { setNotice(e.message); }
+              }}>הוספה והפקת קוד</button>
+              <button onClick={() => setAddOpen(false)}>ביטול</button>
+            </div>
+          </> : <>
+            <p>{newName} נוסף. זה קישור ההזמנה החד-פעמי שלו, לשליחה למכשיר שלו:</p>
+            <code className="token">{newInvite}</code>
+            <div className="row">
+              <button className="primary" onClick={() => copy(newInvite)}>העתקת הקישור</button>
+              <button onClick={() => setAddOpen(false)}>סגירה</button>
+            </div>
+          </>}
+        </div></div>
+      )}
+      {codeFor && (
+        <div className="modal-bg"><div className="modal">
+          <h2>קוד הזמנה ל{codeFor.name}</h2>
+          <p>קישור חד-פעמי לרישום מכשיר נוסף. קישור ממתין קודם בוטל.</p>
+          <code className="token">{codeFor.link}</code>
           <div className="row">
-            <span>טוקני Muse: {m.apiTokens.length}</span>
-            <button onClick={async () => {
-              const j = await api(`/api/admin/members/${m.id}/api-token`, { method: 'POST', body: JSON.stringify({ label: 'Muse' }) });
-              setShownToken(j.token); load();
-            }}>יצירת טוקן Muse</button>
-            {m.apiTokens.map((t: any) => <button key={t.id} onClick={async () => {
-              await api(`/api/admin/api-tokens/${t.id}`, { method: 'DELETE' }); load();
-            }}>ביטול טוקן ({t.label})</button>)}
+            <button className="primary" onClick={() => copy(codeFor.link)}>העתקת הקישור</button>
+            <button onClick={() => setCodeFor(null)}>סגירה</button>
           </div>
-        </section>
-      ))}
+        </div></div>
+      )}
+      {removeFor && (
+        <div className="modal-bg"><div className="modal">
+          <h2>הסרת {removeFor.name}?</h2>
+          <p>המכשירים, קישורי ההזמנה וטוקני ה-Muse של {removeFor.name} יבוטלו מיד.
+            המתכונים שהוסיף יישארו בספר, עם שמו כמי שהוסיף אותם.</p>
+          {removeFor.role === 'admin' && adminCount <= 1 &&
+            <p className="err">זה המנהל האחרון, אי אפשר להסיר אותו.</p>}
+          <div className="row">
+            <button className="danger" disabled={removeFor.role === 'admin' && adminCount <= 1}
+              onClick={async () => {
+                try {
+                  await api(`/api/admin/members/${removeFor.id}`, { method: 'DELETE' });
+                  setNotice(`${removeFor.name} הוסר`); setRemoveFor(null); load();
+                } catch (e: any) { setNotice(e.message); setRemoveFor(null); }
+              }}>הסרה</button>
+            <button onClick={() => setRemoveFor(null)}>ביטול</button>
+          </div>
+        </div></div>
+      )}
       {shownToken && <section className="panel warn"><h2>טוקן Muse חדש (מוצג פעם אחת)</h2>
         <code className="token">{shownToken}</code>
         <div className="row"><button onClick={() => copy(shownToken)}>העתקה</button>

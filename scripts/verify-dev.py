@@ -69,9 +69,14 @@ try:
     check("audit history with servings diff", any("מנות" in h["summary"] for h in hist), str([h["summary"] for h in hist]))
     # shopping mocked send + payload shape (ללג in note only)
     s, j = http("POST", f"/api/recipes/{rid}/shopping",
-                {"items": [{"name": "פירורי לחם", "note": "2 כוסות · ללג"}, {"name": "שקיות הקפאה", "note": "להקפאה"}]}, token=device)
+                {"items": [{"name": "פירורי לחם", "note": "1 חבילה · ללג"},
+                           {"name": "מלח", "note": "1 כפית"},
+                {"name": "שקיות הקפאה", "note": "להקפאה"}]}, token=device)
     check("shopping mock send", s == 200 and j.get("mocked") is True and j["payload"]["listId"] == "JAQg0zvmkisJF1bsRf1XT8")
     check("ללג in note only", all("ללג" not in i["name"] for i in j["payload"]["items"]))
+    notes = {i["name"]: i["note"] for i in j["payload"]["items"]}
+    check("numeric purchase portion kept, cooking measures stripped from notes",
+          notes.get("פירורי לחם") == "1 חבילה · ללג" and notes.get("מלח") == "" and notes.get("שקיות הקפאה") == "", str(notes))
     s, j = http("POST", f"/api/recipes/{rid}/shopping", {"items": [{"name": "x", "note": ""}]})
     check("anonymous shopping blocked", s == 401)
     # Muse API token: create, use, revoke
@@ -96,8 +101,41 @@ try:
     s, j = http("DELETE", f"/api/admin/api-tokens/{token_id}", token=device); check("api token revoke", s == 200)
     s, j = http("POST", "/api/recipes", {**recipe, "title": "y"}, token=api_token)
     check("revoked token rejected", s == 401)
-    # admin views
+    s, j = http("GET", f"/api/recipes/{rid}")
+    ing = j["recipe"]["ingredients"][0]
+    check("purchase fields derived (cup -> no purchase portion)",
+          ing.get("purchaseQty") is None and ing.get("glutenFreeRequired") is True, str(ing))
+    # admin views + gating
     s, j = http("GET", "/api/admin/members", token=device); check("admin members", s == 200 and len(j["members"]) >= 2)
+    me_row = next((m for m in j["members"] if m["id"] == member_id), {})
+    check("member row: deviceCount + lastLogin", me_row.get("deviceCount") == 1 and bool(me_row.get("lastLogin")))
+    s, j = http("GET", "/api/admin/members")
+    check("anonymous admin blocked", s in (401, 403))
+    # editor gating: throwaway editor member + device via invite
+    ed_id = str(uuid.uuid4()); ed_token = secrets.token_urlsafe(32)
+    d1("INSERT INTO members(id,name,role,created_at) VALUES(?,?,?,?)", [ed_id, "עורך בדיקה", "editor", now])
+    d1("INSERT INTO invites(id,member_id,token_hash,token_enc,status,created_at) VALUES(?,?,?,?,?,?)",
+       [str(uuid.uuid4()), ed_id, hashlib.sha256(ed_token.encode()).hexdigest(), "", "pending", now])
+    s, j = http("POST", "/api/invite/consume", {"token": ed_token, "name": "עורך בדיקה"})
+    ed_device = j.get("deviceToken")
+    s, j = http("GET", "/api/admin/members", token=ed_device)
+    check("editor admin blocked", s in (401, 403))
+    s, j = http("DELETE", f"/api/admin/members/{ed_id}", token=ed_device)
+    check("editor cannot remove member", s in (401, 403))
+    s, j = http("POST", "/api/recipes", {**recipe, "title": "מתכון עורך", "generatedVisual": True}, token=ed_device)
+    ed_rid = j.get("id")
+    s, j = http("DELETE", f"/api/admin/members/{member_id}", token=device)
+    check("cannot remove self", s == 400 and j.get("error") == "cannot_remove_self")
+    s, j = http("DELETE", f"/api/admin/members/{ed_id}", token=device)
+    check("remove member", s == 200)
+    s, j = http("GET", "/api/me", token=ed_device)
+    check("removed member device revoked", j.get("member") is None)
+    s, j = http("GET", f"/api/recipes/{ed_rid}")
+    check("attribution snapshot after removal",
+          j["recipe"].get("addedBy") is None and j["recipe"].get("addedByName") == "עורך בדיקה")
+    http("DELETE", f"/api/recipes/{ed_rid}", token=device)
+    d1("DELETE FROM images WHERE recipe_id=?", [ed_rid])
+    d1("DELETE FROM audit WHERE member_id=?", [ed_id])
     s, j = http("GET", "/api/admin/og/status", token=device)
     check("og status not connected + mock", s == 200 and j.get("connected") is False and j.get("mockInDev") is True)
     # cleanup recipes (+ their generated image rows/objects metadata)

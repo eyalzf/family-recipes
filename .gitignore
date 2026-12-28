@@ -3,3 +3,4 @@ dist
 worker/bundle.js
 worker/src/dist-assets.ts
 .wrangler
+icon-options/

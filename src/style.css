@@ -202,3 +202,40 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
 
 .recipe-columns ol, .recipe-columns ul { text-align: start; }
 .col-steps ol { padding-inline-start: 22px; margin: 0; }
+
+/* Family members table (admin only) */
+.table-wrap { overflow-x: auto; margin: -6px -6px 0; padding: 6px; }
+.members-table { width: 100%; min-width: 640px; border-collapse: collapse; }
+.members-table th, .members-table td {
+  text-align: start; padding: 11px 10px; border-bottom: 1px solid var(--line);
+  vertical-align: middle; white-space: nowrap;
+}
+.members-table th { color: var(--muted); font-size: .88rem; font-weight: 700; }
+.members-table td select { width: auto; padding: 6px 10px; border-radius: 999px; }
+.members-table tr.member-details td { white-space: normal; background: var(--soft); border-radius: 0 0 14px 14px; }
+.table-actions { flex-wrap: nowrap; }
+.table-actions button { padding: 6px 13px; font-size: .9rem; }
+.table-actions button:disabled { opacity: .45; cursor: not-allowed; }
+button.danger { border-color: var(--danger); }
+.modal button.danger { background: var(--err-bg); font-weight: 700; }
+.modal button.danger:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Shopping popup: purchase quantities + GF badge */
+.shop-row { grid-template-columns: 28px 1fr auto; }
+.shop-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.shop-name input { flex: 1; min-width: 0; }
+.gf-badge {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  background: var(--changed); color: var(--soft-ink); border: 1px solid var(--accent);
+  border-radius: 999px; padding: 4px 11px; font-size: .85rem; font-weight: 800; white-space: nowrap;
+}
+.shop-qty { display: inline-flex; align-items: center; gap: 7px; }
+.shop-qty input { width: 84px; text-align: center; }
+.shop-unit { font-weight: 700; color: var(--soft-ink); white-space: nowrap; }
+.shop-qty-none { width: 1px; }
+@media (max-width: 720px) {
+  .shop-row { grid-template-columns: 24px 1fr; }
+  .shop-row .shop-qty { grid-column: 2; }
+  .shop-row .shop-qty-none { display: none; }
+  .shop-name { flex-wrap: wrap; }
+}

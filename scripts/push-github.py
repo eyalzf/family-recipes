@@ -10,7 +10,7 @@ from dynamic_credentials import add_surrogate_to_request, read_json_response
 
 REPO = "eyalzf/family-recipes"
 BRANCH = "main"
-EXCLUDE_DIRS = {"node_modules", "dist", ".git", "__pycache__", ".wrangler"}
+EXCLUDE_DIRS = {"node_modules", "dist", ".git", "__pycache__", ".wrangler", "icon-options"}
 EXCLUDE_FILES = {"worker/bundle.js", "worker/src/dist-assets.ts"}
 
 def call(method, path, body=None):

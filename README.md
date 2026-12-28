@@ -21,6 +21,16 @@ React + Vite + Hono, same pattern as Show Recommender. Free tiers only,
   member (profile) or admin can change it. Attribution is by member identity.
 - Every edit is audited; each recipe shows its change history, and the admin
   family view shows recent activity.
+- The family page is admin-only (nav, view, and every `/api/admin/*`
+  endpoint; anonymous/editor get 403). Members are a table: name, role
+  (editable), last login (most recent device `last_seen_at`, updated
+  throttled to once per 5 minutes per device; "טרם התחבר" if none), device
+  count, and actions: generate code (fresh single-use invite link in a
+  popup with copy; pending link viewable in the row details) and remove
+  member (confirm dialog; cannot remove self or the last admin; devices,
+  invites and Muse tokens are revoked, recipes keep attribution via an
+  `added_by_name` snapshot). "Add member" is a button opening a popup
+  (name + role) that creates the member and shows its invite link.
 
 ## Design
 
@@ -55,7 +65,23 @@ shopping sheet) and immediate serving. No favorites.
 
 ## OurGroceries
 
-Per-recipe shopping sheet with editable ingredients/quantities. Sends go
+Per-recipe shopping sheet with editable ingredients. Purchase relevance
+(Eyal 2026-12-28): the popup shows only numeric purchase quantities
+(2 יחידות / 500 גרם / 1 חבילה), scaled with servings and rounded up to
+buyable amounts (whole packs/units, 50g steps, half-kilo steps). Cooking
+measures (spoon/cup) are not buyable: an ingredient with no relevant
+purchase portion (salt by the teaspoon, spices, oil by spoon) is listed
+with no portion at all, and no portion reaches the OurGroceries note.
+Each ingredient carries `purchaseQty` (number, or `null` = no purchase
+portion), `purchaseUnit`, and `glutenFreeRequired` (gluten-relevant when
+buying). When absent, purchase fields derive from quantity/unit (grams
+>=50, ml >=100, and countable units carry over; spoon/cup derive to
+null). The gluten-free badge (🚫🌾 ללא גלוטן) appears only next to
+gluten-relevant items and only in a gluten-free context (the ללא גלוטן
+adaptation selected, or an inherently gluten-free recipe); other items
+are unmarked, and in the original version nothing is marked. The note
+sent is the numeric purchase portion and/or `ללג`, nothing else; the
+server strips anything else (cooking measures included) on send. Sends go
 directly from the Worker to the household OurGroceries account, list
 `Shopping List` (`JAQg0zvmkisJF1bsRf1XT8`) only. Hebrew item names; portion
 and `ללג` go in the item note only, never the name. Sends are deduped
@@ -81,7 +107,11 @@ each writes as that member. Base URL is the app origin. Header:
   `generatedVisual: true` for the generated fallback card; otherwise the
   API returns `400 image_required`. Body fields: `title, category, description,
   prepMinutes, servings, servingsUnit, glutenFree, vegetarian,
-  ingredients[{name,quantity,unit,note,glutenFreeRequired}], steps[],
+  ingredients[{name,quantity,unit,note,glutenFreeRequired,
+  purchaseQty,purchaseUnit}] (purchaseQty: numeric buyable amount, or
+  null for spoon/cup pantry items with no purchase portion; set
+  glutenFreeRequired on flour/breadcrumbs/dough/noodles/soy-sauce-type
+  items that must be labeled gluten-free in the GF version), steps[],
   scalingGuidance, adaptations[{name,description,changes[{ingredient,
   replacement,reason}]}], freeze{mode: planned|available|none, howToFreeze,
   serveFromFrozen, storageDuration, supplies[], noneReason}, sourceUrl`.
@@ -119,6 +149,19 @@ Photos are compressed in the browser (~1200px JPEG) before upload to R2.
 Hard caps keep usage inside the R2 free tier (overage bills, so caps are
 mandatory): max 400 KB per image, max 4 images per recipe, max 8 GB total,
 with a storage indicator in the admin view.
+
+## App icon
+
+Cookbook-cloche icon chosen by Eyal 2026-12-28; source in
+`assets/icon-cloche-source.webp`. Icons are opaque full-bleed squares with
+no visible edges: the source's black corner wedges are flood-filled with
+its sampled dark-brown background `#251C1A` (`scripts/make-icons.py`,
+master in `assets/icon-cloche-fullbleed.png`), so iOS rounding shows no
+wedges or frame. Generated in `public/`: `favicon.ico` (16/32/48),
+`favicon-32.png`, `apple-touch-icon.png` (180), manifest icons
+`icon-192.png` / `icon-512.png` (any) and `icon-maskable-192.png` /
+`icon-maskable-512.png` (artwork in the central 80% safe zone on the same
+full-bleed background).
 
 ## Backups
 

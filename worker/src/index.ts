@@ -66,11 +66,13 @@ app.use('/api/*', async (c, next) => {
   if (token) {
     const hash = await sha256(token);
     const dev = await c.env.DB.prepare(
-      'SELECT m.id,m.name,m.role,d.id AS device_id FROM devices d JOIN members m ON m.id=d.member_id WHERE d.token_hash=?'
+      'SELECT m.id,m.name,m.role,d.id AS device_id,d.last_seen_at FROM devices d JOIN members m ON m.id=d.member_id WHERE d.token_hash=?'
     ).bind(hash).first<any>();
     if (dev) {
       c.set('member', { id: dev.id, name: dev.name, role: dev.role }); c.set('via', 'device');
-      await c.env.DB.prepare('UPDATE devices SET last_seen_at=? WHERE id=?').bind(now(), dev.device_id).run();
+      // last login tracking, throttled: at most one write per device per 5 min
+      if (!dev.last_seen_at || Date.now() - Date.parse(dev.last_seen_at) > 5 * 60 * 1000)
+        await c.env.DB.prepare('UPDATE devices SET last_seen_at=? WHERE id=?').bind(now(), dev.device_id).run();
     } else {
       const api = await c.env.DB.prepare(
         'SELECT m.id,m.name,m.role,t.id AS token_id FROM api_tokens t JOIN members m ON m.id=t.member_id WHERE t.token_hash=? AND t.revoked_at IS NULL'
@@ -93,6 +95,7 @@ app.put('/api/me', async (c) => {
   const { name } = await c.req.json().catch(() => ({}));
   if (!name?.trim()) return c.json({ error: 'name_required' }, 400);
   await c.env.DB.prepare('UPDATE members SET name=? WHERE id=?').bind(name.trim(), m.id).run();
+  await c.env.DB.prepare('UPDATE recipes SET added_by_name=? WHERE added_by=?').bind(name.trim(), m.id).run();
   return c.json({ member: { ...m, name: name.trim() } });
 });
 
@@ -127,9 +130,34 @@ app.post('/api/invite/consume', async (c) => {
 
 // ---- recipes ----
 type RecipeData = any;
+// Purchase relevance (Eyal 2026-12-28): the shopping sheet shows only numeric
+// purchase quantities (2 יחידות / 500 גרם / 1 חבילה). Cooking measures
+// (spoon/cup) are not buyable, so they never reach the popup or the
+// OurGroceries note. purchaseQty=null means: list the item, show no portion.
+// Explicit fields win; when absent, derive from the cooking quantity/unit.
+const COOKING_UNITS = new Set(['כף', 'כפות', 'כפית', 'כפיות', 'כוס', 'כוסות', 'קורט', 'חופן']);
+const PURCHASE_UNITS = new Set(['יחידה', 'יחידות', 'חבילה', 'חבילות', 'קופסה', 'קופסאות', 'צרור',
+  'גביע', 'שקית', 'בקבוק', 'צנצנת', 'ראש', 'ראשים', 'גבעולים', 'ענפים', 'ק"ג', 'קג', 'ליטר']);
+function normalizePurchase(i: any, quantity: number | null): { qty: number | null; unit: string } {
+  if (i.purchaseQty !== undefined) { // explicit: number, or null = no purchase portion
+    const qty = i.purchaseQty != null && i.purchaseQty !== '' ? Number(i.purchaseQty) : null;
+    const unit = String(i.purchaseUnit || '').trim();
+    if (qty == null || !(qty > 0) || COOKING_UNITS.has(unit)) return { qty: null, unit: '' };
+    return { qty, unit: unit || 'יחידות' };
+  }
+  if (quantity == null || !(quantity > 0)) return { qty: null, unit: '' };
+  const unit = String(i.unit || '').trim();
+  if (COOKING_UNITS.has(unit)) return { qty: null, unit: '' };
+  if (unit === 'גרם') return quantity >= 50 ? { qty: quantity, unit } : { qty: null, unit: '' };
+  if (unit === 'מ"ל') return quantity >= 100 ? { qty: quantity, unit } : { qty: null, unit: '' };
+  if (PURCHASE_UNITS.has(unit)) return { qty: Math.ceil(quantity), unit };
+  return { qty: null, unit: '' };
+}
 function recipeRow(r: any, memberNames: Record<string, string>) {
   const data = JSON.parse(r.data);
-  return { id: r.id, ...data, addedBy: r.added_by, addedByName: r.added_by ? memberNames[r.added_by] || null : null,
+  return { id: r.id, ...data, addedBy: r.added_by,
+    // attribution survives member removal via the added_by_name snapshot
+    addedByName: (r.added_by ? memberNames[r.added_by] : null) || r.added_by_name || null,
     demo: !!r.demo, createdAt: r.created_at, updatedAt: r.updated_at };
 }
 async function memberNameMap(env: Env) {
@@ -147,10 +175,15 @@ function normalizeRecipe(input: any): RecipeData {
     servingsUnit: input.servingsUnit || 'מנות',
     glutenFree: !!input.glutenFree,
     vegetarian: !!input.vegetarian,
-    ingredients: Array.isArray(input.ingredients) ? input.ingredients.map((i: any) => ({
-      name: String(i.name || '').trim(), quantity: i.quantity != null && i.quantity !== '' ? Number(i.quantity) : null,
-      unit: i.unit || '', note: i.note || '', glutenFreeRequired: !!i.glutenFreeRequired,
-    })).filter((i: any) => i.name) : [],
+    ingredients: Array.isArray(input.ingredients) ? input.ingredients.map((i: any) => {
+      const quantity = i.quantity != null && i.quantity !== '' ? Number(i.quantity) : null;
+      const purchase = normalizePurchase(i, quantity);
+      return {
+        name: String(i.name || '').trim(), quantity,
+        unit: i.unit || '', note: i.note || '', glutenFreeRequired: !!i.glutenFreeRequired,
+        purchaseQty: purchase.qty, purchaseUnit: purchase.unit,
+      };
+    }).filter((i: any) => i.name) : [],
     steps: Array.isArray(input.steps) ? input.steps.map(String).filter(Boolean) : [],
     scalingGuidance: input.scalingGuidance || '',
     adaptations: Array.isArray(input.adaptations) ? input.adaptations : [],
@@ -223,11 +256,11 @@ function diffSummary(oldD: any, newD: any): string {
   }
   return changed.length ? `שונה: ${changed.join(', ')}` : 'נשמר ללא שינוי';
 }
-async function insertRecipe(env: Env, data: RecipeData, addedBy: string | null, demo = 0): Promise<string> {
+async function insertRecipe(env: Env, data: RecipeData, addedBy: string | null, demo = 0, addedByName: string | null = null): Promise<string> {
   const id = uid();
-  await env.DB.prepare(`INSERT INTO recipes(id,title,category,gluten_free,vegetarian,prep_minutes,has_freeze,added_by,demo,data,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0,
-    data.prepMinutes, data.freeze.mode !== 'none' ? 1 : 0, addedBy, demo, JSON.stringify(data), now(), now()).run();
+  await env.DB.prepare(`INSERT INTO recipes(id,title,category,gluten_free,vegetarian,prep_minutes,has_freeze,added_by,added_by_name,demo,data,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0,
+    data.prepMinutes, data.freeze.mode !== 'none' ? 1 : 0, addedBy, addedByName, demo, JSON.stringify(data), now(), now()).run();
   return id;
 }
 
@@ -256,7 +289,7 @@ app.get('/api/recipes/:id', async (c) => {
   const names = await memberNameMap(c.env);
   const history = (await c.env.DB.prepare('SELECT * FROM audit WHERE recipe_id=? ORDER BY created_at DESC LIMIT 100')
     .bind(r.id).all<any>()).results.map((a) => ({ id: a.id, action: a.action, summary: a.summary,
-      memberName: a.member_id ? names[a.member_id] || null : null, createdAt: a.created_at }));
+      memberName: a.member_id ? names[a.member_id] || 'חבר לשעבר' : null, createdAt: a.created_at }));
   return c.json({ recipe: recipeRow(r, names), history });
 });
 app.post('/api/recipes', async (c) => {
@@ -275,7 +308,7 @@ app.post('/api/recipes', async (c) => {
     data.imageAttribution = { source: 'generated', photographer: '', pageUrl: '', license: '' };
   }
   data.images = [];
-  const id = await insertRecipe(c.env, data, m.id);
+  const id = await insertRecipe(c.env, data, m.id, 0, m.name);
   try {
     data.images = [await storeImage(c.env, id, image.bytes, image.contentType)];
   } catch (e: any) {
@@ -414,8 +447,13 @@ function extractItems(result: any): any[] {
 app.post('/api/recipes/:id/shopping', async (c) => {
   const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'שליחה לרשימת הקניות דורשת מכשיר רשום' }, 401);
   const { items } = await c.req.json().catch(() => ({}));
+  // Note rules enforced on send too: only a numeric purchase portion and/or
+  // ללג may reach OurGroceries; cooking measures (spoon/cup) are stripped.
+  const purchaseNote = /^[\d¼⅓½⅔¾][\d\s¼⅓½⅔¾.]*\s*(יחידה|יחידות|חבילה|חבילות|קופסה|קופסאות|צרור|גביע|שקית|בקבוק|צנצנת|ראש|ראשים|גבעולים|ענפים|גרם|מ"ל|ק"ג|קג|ליטר)$/;
+  const cleanNote = (note: any) => String(note || '').split('·').map((s) => s.trim())
+    .filter((s) => s === 'ללג' || purchaseNote.test(s)).join(' · ');
   const clean = (Array.isArray(items) ? items : []).filter((i: any) => i?.name?.trim())
-    .map((i: any) => ({ name: String(i.name).trim(), note: String(i.note || '').trim() }));
+    .map((i: any) => ({ name: String(i.name).trim().replace(/\s*ללג\s*/g, ' ').trim(), note: cleanNote(i.note) }));
   if (!clean.length) return c.json({ error: 'no_items' }, 400);
   const payload = { listId: OG_LIST_ID, items: clean };
   const log = async (status: string, detail: string) => c.env.DB.prepare(
@@ -462,8 +500,11 @@ app.get('/api/admin/members', async (c) => {
     const inv = invites.find((i) => i.member_id === m.id);
     let inviteLink: string | null = null;
     if (inv?.token_enc) { try { inviteLink = `${origin}/?invite=${await decrypt(c.env, inv.token_enc)}`; } catch { /* ignore */ } }
+    const myDevices = devices.filter((d) => d.member_id === m.id);
+    const lastLogin = myDevices.reduce((max: string | null, d: any) =>
+      d.last_seen_at && (!max || d.last_seen_at > max) ? d.last_seen_at : max, null);
     out.push({ id: m.id, name: m.name, role: m.role, createdAt: m.created_at,
-      devices: devices.filter((d) => d.member_id === m.id), inviteLink,
+      devices: myDevices, deviceCount: myDevices.length, lastLogin, inviteLink,
       apiTokens: tokens.filter((t) => t.member_id === m.id && !t.revoked_at) });
   }
   return c.json({ members: out });
@@ -488,14 +529,48 @@ app.post('/api/admin/members', async (c) => {
 });
 app.put('/api/admin/members/:id', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const target = await c.env.DB.prepare('SELECT * FROM members WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!target) return c.json({ error: 'not_found' }, 404);
   const { name, role } = await c.req.json().catch(() => ({}));
-  if (name?.trim()) await c.env.DB.prepare('UPDATE members SET name=? WHERE id=?').bind(name.trim(), c.req.param('id')).run();
-  if (role === 'admin' || role === 'editor') await c.env.DB.prepare('UPDATE members SET role=? WHERE id=?').bind(role, c.req.param('id')).run();
+  if (role === 'editor' && target.role === 'admin') {
+    const admins = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM members WHERE role='admin'").first<any>();
+    if ((admins?.n || 0) <= 1)
+      return c.json({ error: 'last_admin', message: 'אי אפשר להוריד את המנהל האחרון' }, 400);
+  }
+  if (name?.trim()) {
+    await c.env.DB.prepare('UPDATE members SET name=? WHERE id=?').bind(name.trim(), target.id).run();
+    await c.env.DB.prepare('UPDATE recipes SET added_by_name=? WHERE added_by=?').bind(name.trim(), target.id).run();
+  }
+  if (role === 'admin' || role === 'editor')
+    await c.env.DB.prepare('UPDATE members SET role=? WHERE id=?').bind(role, target.id).run();
+  return c.json({ ok: true });
+});
+app.delete('/api/admin/members/:id', async (c) => {
+  const admin = requireAdmin(c); if (!admin) return c.json({ error: 'forbidden' }, 403);
+  const target = await c.env.DB.prepare('SELECT * FROM members WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!target) return c.json({ error: 'not_found' }, 404);
+  if (target.id === admin.id)
+    return c.json({ error: 'cannot_remove_self', message: 'אי אפשר להסיר את עצמך' }, 400);
+  if (target.role === 'admin') {
+    const admins = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM members WHERE role='admin'").first<any>();
+    if ((admins?.n || 0) <= 1)
+      return c.json({ error: 'last_admin', message: 'אי אפשר להסיר את המנהל האחרון' }, 400);
+  }
+  // Recipes keep their attribution via the name snapshot; access is revoked.
+  await c.env.DB.prepare('UPDATE recipes SET added_by_name=COALESCE(added_by_name,?), added_by=NULL WHERE added_by=?')
+    .bind(target.name, target.id).run();
+  await c.env.DB.prepare('DELETE FROM devices WHERE member_id=?').bind(target.id).run();
+  await c.env.DB.prepare('DELETE FROM invites WHERE member_id=?').bind(target.id).run();
+  await c.env.DB.prepare('DELETE FROM api_tokens WHERE member_id=?').bind(target.id).run();
+  await c.env.DB.prepare('DELETE FROM members WHERE id=?').bind(target.id).run();
+  await audit(c.env, null, admin.id, 'member_removed', `הוסר חבר: ${target.name}`);
   return c.json({ ok: true });
 });
 app.post('/api/admin/members/:id/invite', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
-  const inviteLink = await createInvite(c.env, c.req.param('id'), new URL(c.req.url).origin);
+  const target = await c.env.DB.prepare('SELECT id FROM members WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!target) return c.json({ error: 'not_found' }, 404);
+  const inviteLink = await createInvite(c.env, target.id, new URL(c.req.url).origin);
   return c.json({ inviteLink });
 });
 app.delete('/api/admin/devices/:id', async (c) => {
@@ -505,6 +580,8 @@ app.delete('/api/admin/devices/:id', async (c) => {
 });
 app.post('/api/admin/members/:id/api-token', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const target = await c.env.DB.prepare('SELECT id FROM members WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!target) return c.json({ error: 'not_found' }, 404);
   const { label } = await c.req.json().catch(() => ({}));
   const token = 'fr_' + randToken();
   const id = uid();
@@ -522,7 +599,7 @@ app.get('/api/admin/activity', async (c) => {
   const names = await memberNameMap(c.env);
   const rows = (await c.env.DB.prepare('SELECT * FROM audit ORDER BY created_at DESC LIMIT 200').all<any>()).results;
   return c.json({ activity: rows.map((a) => ({ id: a.id, recipeId: a.recipe_id, action: a.action, summary: a.summary,
-    memberName: a.member_id ? names[a.member_id] || null : null, createdAt: a.created_at })) });
+    memberName: a.member_id ? names[a.member_id] || 'חבר לשעבר' : null, createdAt: a.created_at })) });
 });
 app.get('/api/admin/storage', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
