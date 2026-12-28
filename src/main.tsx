@@ -539,9 +539,12 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
 }
 
 function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close, onFeedback }: any) {
+  /* The sheet mounts fresh on every open (parent renders it conditionally),
+     so state always resets from the recipe: removals and edits from a
+     previous open are never carried over. */
   const initial = useMemo(() => {
     const gfAdaptation = !!adaptation && /ללא גלוטן/.test(adaptation.name);
-    const items = recipe.ingredients.map((ing: Ingredient) => {
+    const items = recipe.ingredients.map((ing: Ingredient, idx: number) => {
       const ch = adaptation?.changes?.find((x: any) => ing.name.includes(x.ingredient) || x.ingredient.includes(ing.name));
       // Clean purchase name; in the GF version the badge + ללג note carry the
       // gluten-free requirement, not a long replacement sentence.
@@ -551,11 +554,11 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
       // GF marking only on gluten-relevant items, and only in a GF context:
       // the GF adaptation, or a recipe that is inherently gluten-free.
       const gf = (ing.glutenFreeRequired && (gfAdaptation || recipe.glutenFree)) || (gfAdaptation && !!ch);
-      return { name, purchaseQty, purchaseUnit: purchase.unit, gf, include: true };
+      return { uid: `ing-${idx}`, name, purchaseQty, purchaseUnit: purchase.unit, gf };
     });
     if (freezeMode && recipe.freeze?.supplies?.length)
-      recipe.freeze.supplies.forEach((s: string) =>
-        items.push({ name: s, purchaseQty: null, purchaseUnit: '', gf: false, include: true }));
+      recipe.freeze.supplies.forEach((s: string, idx: number) =>
+        items.push({ uid: `freeze-${idx}`, name: s, purchaseQty: null, purchaseUnit: '', gf: false }));
     return items;
   }, []);
   const [items, setItems] = useState(initial);
@@ -569,11 +572,16 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
   ].filter(Boolean).join(' · ');
   const patch = (i: number, fields: any) =>
     setItems(items.map((x: any, j: number) => j === i ? { ...x, ...fields } : x));
+  const removeItem = (i: number) => setItems(items.filter((_: any, j: number) => j !== i));
+  /* Slot reservation is decided from the full initial list, so removing
+     items never resizes the remaining inputs. */
+  const anyGf = initial.some((it: any) => it.gf);
+  const anyQty = initial.some((it: any) => it.purchaseQty != null);
   const send = async () => {
     setBusy(true);
     try {
       const j = await api(`/api/recipes/${recipe.id}/shopping`, { method: 'POST',
-        body: JSON.stringify({ items: items.filter((i: any) => i.include)
+        body: JSON.stringify({ items: items
           .map((i: any) => ({ name: i.name, note: noteFor(i) })) }) });
       setResult(j);
       onFeedback('ok', j.mocked ? j.message
@@ -592,24 +600,36 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
           פריטים בלי כמות קנייה רלוונטית מופיעים בלי כמות. סימון ללא גלוטן מופיע רק ליד פריטים רלוונטיים,
           והערת ללג נכנסת להערת הפריט.</p>
       </div>
-      <div className="shop-scroll">
+      <div className={`shop-scroll${anyGf ? ' has-gf' : ''}${anyQty ? ' has-qty' : ''}`}>
+      {items.length === 0 &&
+        <p className="muted shop-empty">כל הפריטים הוסרו. סגירה ופתיחה מחדש תחזיר את הרשימה המלאה.</p>}
       {items.map((it: any, i: number) => (
-        <div className="shop-row" key={i}>
-          <input type="checkbox" checked={it.include} aria-label={`לכלול את ${it.name}`}
-            onChange={(e) => patch(i, { include: e.target.checked })} />
+        <div className="shop-row" key={it.uid}>
+          <button type="button" className="shop-remove" title="הסרה מהרשימה"
+            aria-label={`הסרת ${it.name} מהרשימה`} onClick={() => removeItem(i)}>
+            <span aria-hidden="true">✕</span>
+          </button>
           <span className="shop-name">
-            <input value={it.name} onChange={(e) => patch(i, { name: e.target.value })} />
-            {it.gf && <span className="gf-badge" title="חייב להיות מסומן במפורש ללא גלוטן">
-              <span aria-hidden="true">🚫🌾</span> ללא גלוטן</span>}
+            <input value={it.name} aria-label={`שם הפריט ${it.name}`}
+              onChange={(e) => patch(i, { name: e.target.value })} />
           </span>
-          {it.purchaseQty != null
-            ? <span className="shop-qty">
-                <input type="number" min="0" step="any" value={it.purchaseQty}
-                  aria-label={`כמות קנייה של ${it.name}`}
-                  onChange={(e) => patch(i, { purchaseQty: e.target.value === '' ? null : Number(e.target.value) })} />
-                <span className="shop-unit">{it.purchaseUnit}</span>
+          <span className="shop-badge-slot">
+            {it.gf && <span className="gf-badge" title="חייב להיות מסומן במפורש ללא גלוטן">
+              <span aria-hidden="true">🚫🌾</span>
+              <span className="gf-full">ללא גלוטן</span><span className="gf-short">ללג</span></span>}
+          </span>
+          <span className="shop-qty">
+            {it.purchaseQty != null && <>
+              <input type="number" min="0" step="any" value={it.purchaseQty}
+                aria-label={`כמות קנייה של ${it.name}`}
+                onChange={(e) => patch(i, { purchaseQty: e.target.value === '' ? null : Number(e.target.value) })} />
+              <span className="shop-unit">
+                <span className="unit-full">{it.purchaseUnit}</span>
+                <span className="unit-short">{({ 'יחידות': 'יח', 'יחידה': 'יח', 'חבילה': 'חב',
+                  'חבילות': 'חב', 'קופסה': 'קופ', 'קופסאות': 'קופ', 'בקבוק': 'בק' } as any)[it.purchaseUnit] || it.purchaseUnit}</span>
               </span>
-            : <span className="shop-qty-none" aria-hidden="true" />}
+            </>}
+          </span>
         </div>
       ))}
       </div>
@@ -619,7 +639,7 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
             : result.message}
         </div>}
         <div className="shop-actions">
-          <button className="primary" disabled={busy} onClick={send}>{busy ? 'שולח…' : 'שליחה ל-OurGroceries'}</button>
+          <button className="primary" disabled={busy || items.length === 0} onClick={send}>{busy ? 'שולח…' : 'שליחה ל-OurGroceries'}</button>
           <button onClick={close}>סגירה</button>
         </div>
       </div>
