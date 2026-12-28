@@ -27,14 +27,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   'עיקריות': '#9a3b26', 'סלטים': '#4e7a3a', 'אחר': '#7c6a4f',
 };
 const catColor = (c: string) => CATEGORY_COLORS[c] || '#7c6a4f';
-/* Temporary design-selection themes (dev): Eyal picks one, picker removed after. */
-const THEMES = [
-  { id: 'warm', name: 'חם ביתי' },
-  { id: 'dark', name: 'כהה ענברי' },
-  { id: 'herb', name: 'ירוק רענן' },
-  { id: 'med', name: 'ים תיכוני' },
-] as const;
-type ThemeId = typeof THEMES[number]['id'];
+/* Theme: כהה ענברי (dark amber), chosen by Eyal 2026-12-28. Permanent, no picker. */
 async function compressToBase64(file: File): Promise<{ base64: string; contentType: string }> {
   const bmp = await createImageBitmap(file);
   const scale = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
@@ -60,14 +53,7 @@ function App() {
   const [filters, setFilters] = useState({ q: '', category: '', glutenFree: false, vegetarian: false, hasFreeze: false, maxTime: '', addedBy: '' });
   const [heroRecipes, setHeroRecipes] = useState<Recipe[]>([]);
   const [heroIdx, setHeroIdx] = useState(0);
-  const [theme, setTheme] = useState<ThemeId>(() => {
-    const saved = localStorage.getItem('fr_theme');
-    return THEMES.some((t) => t.id === saved) ? saved as ThemeId : 'warm';
-  });
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem('fr_theme', theme);
-  }, [theme]);
+  useEffect(() => { localStorage.removeItem('fr_theme'); }, []);
 
   const loadRecipes = async (f = filters) => {
     const p = new URLSearchParams();
@@ -125,12 +111,6 @@ function App() {
       <header>
         <button className="logo" onClick={goList}>🍲 ספר המתכונים המשפחתי</button>
         {dev && <span className="dev-badge">DEV</span>}
-        <label className="theme-picker" title="בחירת ערכת צבעים (לבחירה, זמני)">
-          🎨
-          <select aria-label="ערכת צבעים" value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)}>
-            {THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </select>
-        </label>
         <nav>
           <button onClick={goList}>מתכונים</button>
           {member && <button onClick={() => { setCurrent(null); setView('edit'); }}>+ מתכון</button>}
@@ -267,8 +247,14 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
   const [servings, setServings] = useState(recipe.servings);
   const [adaptIdx, setAdaptIdx] = useState(-1);
   const [freezeMode, setFreezeMode] = useState(recipe.freeze?.mode === 'planned');
+  const [freezeOpen, setFreezeOpen] = useState(recipe.freeze?.mode === 'planned');
   const [shopping, setShopping] = useState(false);
-  useEffect(() => { setServings(recipe.servings); setAdaptIdx(-1); setFreezeMode(recipe.freeze?.mode === 'planned'); }, [recipe.id]);
+  const [shopMsg, setShopMsg] = useState<{ kind: 'err' | 'ok'; text: string } | null>(null);
+  const shopMsgRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (shopMsg) shopMsgRef.current?.scrollIntoView({ block: 'nearest' }); }, [shopMsg]);
+  useEffect(() => { setServings(recipe.servings); setAdaptIdx(-1);
+    setFreezeMode(recipe.freeze?.mode === 'planned');
+    setFreezeOpen(recipe.freeze?.mode === 'planned'); setShopMsg(null); }, [recipe.id]);
   const factor = servings / recipe.servings;
   const adaptation = adaptIdx >= 0 ? recipe.adaptations?.[adaptIdx] : null;
   const changeFor = (ing: Ingredient) => adaptation?.changes?.find((ch: any) =>
@@ -336,12 +322,6 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
               <button key={i} className={adaptIdx === i ? 'active' : ''} onClick={() => setAdaptIdx(i)}>{a.name}</button>)}
           </span>
         )}
-        {recipe.freeze?.mode !== 'none' && (
-          <span className="var-group segmented">
-            <button className={freezeMode ? 'active' : ''} onClick={() => setFreezeMode(true)}>❄️ הקפאה</button>
-            <button className={!freezeMode ? 'active' : ''} onClick={() => setFreezeMode(false)}>הגשה מיידית</button>
-          </span>
-        )}
       </div>
       {servings !== recipe.servings && recipe.scalingGuidance &&
         <p className="guidance">💡 {recipe.scalingGuidance}</p>}
@@ -362,9 +342,12 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
             })}
           </ul>
           <button className="primary shopping-btn"
-            onClick={() => member ? setShopping(true) : setNotice('שליחה לרשימת הקניות דורשת מכשיר רשום')}>
+            onClick={() => member ? (setShopMsg(null), setShopping(true))
+              : setShopMsg({ kind: 'err', text: 'שליחה לרשימת הקניות דורשת מכשיר רשום. פתחו את קישור ההזמנה האישי במכשיר הזה כדי להירשם.' })}>
             <span aria-hidden="true">🛒</span> להוסיף לעגלת הקניות
           </button>
+          {shopMsg && <p ref={shopMsgRef} className={shopMsg.kind === 'err' ? 'shop-feedback err-box' : 'shop-feedback ok-box'}
+            role={shopMsg.kind === 'err' ? 'alert' : 'status'}>{shopMsg.text}</p>}
         </section>
         <section className="col-steps">
           <h2>הכנה</h2>
@@ -372,12 +355,28 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
         </section>
       </div>
 
-      {recipe.freeze?.mode !== 'none' ? freezeMode && (
+      {recipe.freeze?.mode !== 'none' ? (
         <section className="panel freeze-panel">
-          <h2>❄️ {recipe.freeze.mode === 'planned' ? 'מתוכנן להקפאה' : 'אפשר להקפיא'}</h2>
-          <p><strong>איך מקפיאים:</strong> {recipe.freeze.howToFreeze}</p>
-          <p><strong>הגשה מהקפאה:</strong> {recipe.freeze.serveFromFrozen}</p>
-          <p><strong>שמירה:</strong> {recipe.freeze.storageDuration}</p>
+          <button className="freeze-toggle" aria-expanded={freezeOpen}
+            onClick={() => setFreezeOpen(!freezeOpen)}>
+            <span>❄️ הקפאה · {recipe.freeze.mode === 'planned' ? 'מתוכנן להקפאה' : 'אפשר להקפיא'}</span>
+            <span className="freeze-chevron" aria-hidden="true">{freezeOpen ? '▴' : '▾'}</span>
+          </button>
+          {freezeOpen && (
+            <div className="freeze-body">
+              <span className="var-group segmented" role="group" aria-label="מצב הקפאה או הגשה מיידית">
+                <button className={freezeMode ? 'active' : ''} onClick={() => setFreezeMode(true)}>❄️ הקפאה</button>
+                <button className={!freezeMode ? 'active' : ''} onClick={() => setFreezeMode(false)}>הגשה מיידית</button>
+              </span>
+              {freezeMode ? <>
+                <p><strong>איך מקפיאים:</strong> {recipe.freeze.howToFreeze}</p>
+                <p><strong>הגשה מהקפאה:</strong> {recipe.freeze.serveFromFrozen}</p>
+                <p><strong>שמירה:</strong> {recipe.freeze.storageDuration}</p>
+                {!!recipe.freeze.supplies?.length &&
+                  <p className="muted">ציוד להקפאה יתווסף לעגלת הקניות: {recipe.freeze.supplies.join(', ')}</p>}
+              </> : <p className="muted">הגשה מיידית, בלי הקפאה.</p>}
+            </div>
+          )}
         </section>
       ) : recipe.freeze?.noneReason &&
         <p className="muted freeze-none">לא מתאים להקפאה: {recipe.freeze.noneReason}</p>}
@@ -395,7 +394,8 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
         </div>
       )}
       {shopping && <ShoppingSheet recipe={recipe} servings={servings} factor={factor}
-        adaptation={adaptation} freezeMode={freezeMode} close={() => setShopping(false)} setNotice={setNotice} />}
+        adaptation={adaptation} freezeMode={freezeMode} close={() => setShopping(false)}
+        onFeedback={(kind: 'err' | 'ok', text: string) => setShopMsg({ kind, text })} />}
       <section className="panel"><h2>היסטוריית שינויים</h2>
         {history.length ? <ul className="history">{history.map((h: any) =>
           <li key={h.id}>{new Date(h.createdAt).toLocaleString('he-IL')} · {h.memberName || '—'} · {h.summary}</li>)}</ul>
@@ -405,7 +405,7 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
   );
 }
 
-function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close, setNotice }: any) {
+function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close, onFeedback }: any) {
   const initial = useMemo(() => {
     const items = recipe.ingredients.map((ing: Ingredient) => {
       const ch = adaptation?.changes?.find((x: any) => ing.name.includes(x.ingredient) || x.ingredient.includes(ing.name));
@@ -427,12 +427,17 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
       const j = await api(`/api/recipes/${recipe.id}/shopping`, { method: 'POST',
         body: JSON.stringify({ items: items.filter((i: any) => i.include) }) });
       setResult(j);
-    } catch (e: any) { setResult({ ok: false, message: e.message, payload: e.data?.payload }); }
+      onFeedback('ok', j.mocked ? j.message
+        : `נשלחו ${j.added} פריטים לרשימת הקניות${j.skippedDuplicates ? `, ${j.skippedDuplicates} כפילויות דולגו` : ''}`);
+    } catch (e: any) {
+      setResult({ ok: false, message: e.message, payload: e.data?.payload });
+      onFeedback('err', e.message);
+    }
     setBusy(false);
   };
   const copyList = () => {
     const text = items.filter((i: any) => i.include).map((i: any) => i.note ? `${i.name} (${i.note})` : i.name).join('\n');
-    navigator.clipboard.writeText(text).then(() => setNotice('הרשימה הועתקה'));
+    navigator.clipboard.writeText(text).then(() => { setResult({ ok: true, mocked: true, message: 'הרשימה הועתקה' }); onFeedback('ok', 'הרשימה הועתקה'); });
   };
   return (
     <div className="modal-bg"><div className="modal wide">

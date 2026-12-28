@@ -26,24 +26,23 @@ React + Vite + Hono, same pattern as Show Recommender. Free tiers only,
 
 Design B, warm modern cards (selected by Eyal 2026-12-28): rounded photo
 cards, colorful category chips, sticky search, bottom navigation on phones,
-warm palette, rotating/crossfading home hero background, dish-themed recipe
-header with gradient overlay and a floating info card. The design only
-restyles existing capabilities; it adds no features (no recipe of the week,
-no favorites, no cook mode, no ratings, no meal planning).
+rotating/crossfading home hero background, dish-themed recipe header with
+gradient overlay and a floating info card. Color theme כהה ענברי (dark
+amber, chosen by Eyal 2026-12-28 from four offered themes; picker removed):
+dark brown-charcoal `#171310`, amber `#C96511` + antique gold, off-white
+text, Dribbble-inspired style only. Themes remain CSS variables in
+`src/style.css`. The design only restyles existing capabilities; it adds no
+features (no recipe of the week, no favorites, no cook mode, no ratings,
+no meal planning).
 
 Recipe page: back control to the list (deep links `#/recipe/<id>` work and
 back returns to the list), aligned info row, one minimal variations row
-(servings, adaptations, freeze switch), ingredients and instructions side
-by side (stacked on phones, ingredients first), shopping button
-(להוסיף לעגלת הקניות) under the ingredients, freeze guidelines below the
-recipe.
-
-Temporary color-theme picker in the header (per-device, for Eyal's
-selection; remove once he picks): חם ביתי (current warm B, default),
-כהה ענברי (dark brown-charcoal, amber #C96511 + antique gold, Dribbble-
-inspired style only), ירוק רענן (off-white, sage #71847D, deep green),
-ים תיכוני (sand/white, deep teal-blue, coral). Themes are CSS variables
-(`data-theme` on `<html>`, persisted in localStorage).
+(servings + adaptations only), ingredients and instructions side by side
+(stacked on phones, ingredients first), shopping button
+(להוסיף לעגלת הקניות) under the ingredients with errors/success shown
+directly below it, and freezing as a collapsible section below the recipe
+(freeze/serve switch and guidelines inside; freeze supplies join the
+shopping sheet when freeze mode is selected).
 
 ## Recipes
 

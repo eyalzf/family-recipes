@@ -1,23 +1,9 @@
 /* Design B: warm modern cards (Samsung Food / Kitchen Stories direction).
    Restyle only: same features, image-heavy, Hebrew RTL, mobile-first. */
 * { box-sizing: border-box; }
-/* Color themes for Eyal's selection (temporary picker in header).
-   Default warm = design B as shipped. Picker removed once he picks. */
-:root, :root[data-theme="warm"] {
-  --bg: #fff6ec; --surface: #fffdf9; --ink: #33241a; --muted: #8a7660;
-  --line: #f0ddc4; --brand: #c2542a; --brand-dark: #9a3b26; --accent: #e07a3f;
-  --on-brand: #fff; --soft: #fdf0dd; --soft-ink: #7c4a21; --hover: #fdeeda;
-  --changed: #fff3d6; --demo-bg: #f3e2c7; --photo-bg: #f3ddc0; --hero-bg: #e8c9a8;
-  --fallback-a: #f6c177; --fallback-b: #e07a3f; --freeze-ink: #2a5d7c;
-  --freeze-badge-bg: rgba(255,253,249,.92); --nav-bg: rgba(255,253,249,.94);
-  --history-ink: #5d4c3a; --danger: #b3261e; --ok-bg: #e6f4ea; --err-bg: #fdecea;
-  --shadow: 0 6px 24px rgba(154, 59, 38, .12);
-  --card-shadow: 0 3px 14px rgba(154,59,38,.09);
-  --panel-shadow: 0 2px 10px rgba(154,59,38,.06);
-  --nav-shadow: 0 -4px 20px rgba(154,59,38,.12);
-}
-/* Dribbble-inspired dark (style only): dark brown-charcoal, amber + antique gold */
-:root[data-theme="dark"] {
+/* Theme: כהה ענברי (dark amber), chosen by Eyal 2026-12-28 (Dribbble-inspired
+   style only): dark brown-charcoal, amber #C96511 + antique gold, off-white text. */
+:root {
   --bg: #171310; --surface: #241d18; --ink: #f5ede3; --muted: #b8a894;
   --line: #3d322a; --brand: #c96511; --brand-dark: #e07f2e; --accent: #e8930c;
   --on-brand: #fff8ef; --soft: #32281f; --soft-ink: #e8c98f; --hover: #2e251e;
@@ -29,34 +15,6 @@
   --card-shadow: 0 3px 14px rgba(0,0,0,.4);
   --panel-shadow: 0 2px 10px rgba(0,0,0,.35);
   --nav-shadow: 0 -4px 20px rgba(0,0,0,.5);
-}
-/* Fresh herb: off-white, sage #71847D, deep green */
-:root[data-theme="herb"] {
-  --bg: #f4f6f1; --surface: #fdfefb; --ink: #22302a; --muted: #71847d;
-  --line: #d9e2d5; --brand: #2e5d43; --brand-dark: #1f4430; --accent: #5b8a5e;
-  --on-brand: #fff; --soft: #e7efe2; --soft-ink: #35543f; --hover: #edf3e8;
-  --changed: #fdf3d0; --demo-bg: #e2ebdc; --photo-bg: #dde8d8; --hero-bg: #c9d8c4;
-  --fallback-a: #a8c69f; --fallback-b: #5b8a5e; --freeze-ink: #2a5d7c;
-  --freeze-badge-bg: rgba(253,254,251,.92); --nav-bg: rgba(253,254,251,.94);
-  --history-ink: #43554c; --danger: #b3261e; --ok-bg: #e6f4ea; --err-bg: #fdecea;
-  --shadow: 0 6px 24px rgba(46, 93, 67, .14);
-  --card-shadow: 0 3px 14px rgba(46,93,67,.10);
-  --panel-shadow: 0 2px 10px rgba(46,93,67,.07);
-  --nav-shadow: 0 -4px 20px rgba(46,93,67,.14);
-}
-/* Mediterranean: sand/white, deep teal-blue, coral */
-:root[data-theme="med"] {
-  --bg: #faf3e7; --surface: #fffefb; --ink: #1d3038; --muted: #6e7f85;
-  --line: #e6d9c3; --brand: #0e5a6d; --brand-dark: #0a4353; --accent: #e06a4f;
-  --on-brand: #fff; --soft: #e3eef0; --soft-ink: #0e5a6d; --hover: #f3ead9;
-  --changed: #fdeeda; --demo-bg: #f0e2c8; --photo-bg: #eadfc8; --hero-bg: #dcc9a8;
-  --fallback-a: #7fb3bd; --fallback-b: #0e5a6d; --freeze-ink: #0e5a6d;
-  --freeze-badge-bg: rgba(255,254,251,.92); --nav-bg: rgba(255,254,251,.94);
-  --history-ink: #40545c; --danger: #b3261e; --ok-bg: #e6f4ea; --err-bg: #fdecea;
-  --shadow: 0 6px 24px rgba(14, 90, 109, .14);
-  --card-shadow: 0 3px 14px rgba(14,90,109,.10);
-  --panel-shadow: 0 2px 10px rgba(14,90,109,.07);
-  --nav-shadow: 0 -4px 20px rgba(14,90,109,.14);
 }
 body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
 .app { max-width: 1024px; margin: 0 auto; padding: 0 16px 48px; }
@@ -198,10 +156,6 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
   .shop-row input:last-child { grid-column: 2; }
 }
 
-/* Theme picker (temporary, for design selection) */
-.theme-picker { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 1rem; }
-.theme-picker select { width: auto; padding: 6px 10px; border-radius: 999px; font-size: .9rem; font-weight: 600; }
-
 /* Recipe page layout fixes */
 .back-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; margin: 4px 0 12px; }
 .back-arrow { font-size: 1.05rem; line-height: 1; }
@@ -228,7 +182,14 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
 .recipe-columns section h2 { margin-top: 0; }
 .col-ingredients .ingredients { margin: 0 0 16px; padding-inline-start: 20px; }
 .shopping-btn { display: inline-flex; align-items: center; gap: 8px; font-size: 1.02rem; padding: 11px 22px; }
-.freeze-panel { margin-top: 26px; }
+.freeze-panel { margin-top: 26px; padding: 6px 18px; }
+.freeze-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between;
+  gap: 10px; background: none; border: none; padding: 12px 0; font-size: 1.08rem; font-weight: 800; color: var(--ink); }
+.freeze-toggle:hover { background: none; color: var(--brand-dark); }
+.freeze-chevron { color: var(--muted); font-size: 1rem; }
+.freeze-body { padding: 2px 0 14px; }
+.freeze-body .segmented { margin-bottom: 6px; }
+.shop-feedback { margin: 12px 0 0; font-weight: 600; }
 .freeze-none { margin-top: 22px; }
 @media (max-width: 720px) {
   .recipe-columns { grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -237,7 +198,6 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
   .servings-ctl strong { min-width: 0; }
   .servings-ctl button { padding: 2px 9px; }
   .segmented button { padding: 4px 9px; font-size: .86rem; }
-  .theme-picker select { max-width: 118px; }
 }
 
 .recipe-columns ol, .recipe-columns ul { text-align: start; }
