@@ -342,3 +342,69 @@ button.danger { border-color: var(--danger); }
   .tags { flex-wrap: wrap; }
   .tags span { white-space: normal; }
 }
+
+/* Shopping dialog (Eyal 2026-12-28): no copy button, floating always-visible
+   footer, button line never scrolls, uniform ingredient rows, portion inline
+   next to the ingredient on mobile too. */
+.shop-modal {
+  display: flex; flex-direction: column; overflow: hidden;
+  max-height: min(90vh, 90dvh); padding: 22px 22px 0;
+}
+.shop-head { flex: none; }
+.shop-head h2 { margin: 0 0 6px; }
+.shop-head p { margin: 0 0 8px; }
+.shop-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 4px 2px 14px; -webkit-overflow-scrolling: touch;
+}
+.shop-footer {
+  flex: none; position: sticky; bottom: 0; z-index: 2;
+  margin: 0 -22px; padding: 12px 22px calc(14px + env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -10px 24px rgba(0,0,0,.35);
+}
+.shop-footer .ok-box, .shop-footer .err-box { margin: 0 0 10px; }
+.shop-actions {
+  display: flex; gap: 10px; align-items: stretch; flex-wrap: nowrap;
+  overflow: visible;
+}
+.shop-actions button {
+  white-space: nowrap; min-height: 48px; font-size: .98rem; padding: 10px 18px;
+}
+.shop-actions button.primary { flex: 1 1 auto; min-width: 0; }
+.shop-actions button:not(.primary) { flex: none; }
+/* Uniform rows: same height and font for every ingredient, with or without
+   portion / GF badge. Portion sits inline next to the name at every width. */
+.shop-row {
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  height: 58px; margin: 0; padding: 6px 0; gap: 9px; align-items: center;
+  font-size: 1rem;
+}
+.shop-row input[type=checkbox] { width: 20px; height: 20px; margin: 0; justify-self: center; }
+.shop-name { flex-wrap: nowrap; min-width: 0; height: 46px; }
+.shop-name input {
+  height: 46px; font-size: 1rem; padding: 9px 13px; min-width: 0;
+  text-overflow: ellipsis;
+}
+.gf-badge { height: 34px; font-size: .85rem; }
+.shop-qty { height: 46px; flex: none; }
+.shop-qty input { width: 76px; height: 46px; font-size: 1rem; padding: 9px 8px; }
+.shop-unit { font-size: .98rem; min-width: 34px; }
+.shop-qty-none { width: 0; height: 46px; }
+@media (max-width: 720px) {
+  .modal-bg { padding: 10px; }
+  .shop-modal { padding: 18px 16px 0; max-height: calc(100dvh - 20px); }
+  .shop-footer { margin: 0 -16px; padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .shop-actions { gap: 8px; }
+  .shop-actions button { padding: 10px 14px; font-size: .95rem; }
+  /* Portion stays on the same line as the ingredient; name truncates. */
+  .shop-row { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 7px; height: 58px; }
+  .shop-row .shop-qty { grid-column: auto; }
+  .shop-row .shop-qty-none { display: block; }
+  .shop-name { flex-wrap: nowrap; }
+  .shop-qty input { width: 58px; }
+  .shop-unit { min-width: 30px; }
+  .gf-badge { padding: 4px 8px; }
+}

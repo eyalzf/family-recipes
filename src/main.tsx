@@ -584,17 +584,15 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
     }
     setBusy(false);
   };
-  const copyList = () => {
-    const text = items.filter((i: any) => i.include)
-      .map((i: any) => noteFor(i) ? `${i.name} (${noteFor(i)})` : i.name).join('\n');
-    navigator.clipboard.writeText(text).then(() => { setResult({ ok: true, mocked: true, message: 'הרשימה הועתקה' }); onFeedback('ok', 'הרשימה הועתקה'); });
-  };
   return (
-    <div className="modal-bg"><div className="modal wide">
-      <h2>לרשימת הקניות · {recipe.title} · {servings} {recipe.servingsUnit}{freezeMode ? ' · מצב הקפאה' : ''}</h2>
-      <p className="muted">נשלח ל-OurGroceries, רשימת Shopping List. מוצגות רק כמויות קנייה מספריות;
-        פריטים בלי כמות קנייה רלוונטית מופיעים בלי כמות. סימון ללא גלוטן מופיע רק ליד פריטים רלוונטיים,
-        והערת ללג נכנסת להערת הפריט.</p>
+    <div className="modal-bg"><div className="modal wide shop-modal" role="dialog" aria-modal="true">
+      <div className="shop-head">
+        <h2>לרשימת הקניות · {recipe.title} · {servings} {recipe.servingsUnit}{freezeMode ? ' · מצב הקפאה' : ''}</h2>
+        <p className="muted">נשלח ל-OurGroceries, רשימת Shopping List. מוצגות רק כמויות קנייה מספריות;
+          פריטים בלי כמות קנייה רלוונטית מופיעים בלי כמות. סימון ללא גלוטן מופיע רק ליד פריטים רלוונטיים,
+          והערת ללג נכנסת להערת הפריט.</p>
+      </div>
+      <div className="shop-scroll">
       {items.map((it: any, i: number) => (
         <div className="shop-row" key={i}>
           <input type="checkbox" checked={it.include} aria-label={`לכלול את ${it.name}`}
@@ -614,14 +612,16 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
             : <span className="shop-qty-none" aria-hidden="true" />}
         </div>
       ))}
-      {result && <div className={result.ok ? 'ok-box' : 'err-box'}>
-        {result.ok ? (result.mocked ? result.message : `נשלחו ${result.added} פריטים${result.skippedDuplicates ? `, ${result.skippedDuplicates} כפילויות דולגו` : ''}`)
-          : result.message}
-      </div>}
-      <div className="row">
-        <button className="primary" disabled={busy} onClick={send}>{busy ? 'שולח…' : 'שליחה ל-OurGroceries'}</button>
-        <button onClick={copyList}>העתקת רשימה</button>
-        <button onClick={close}>סגירה</button>
+      </div>
+      <div className="shop-footer">
+        {result && <div className={result.ok ? 'ok-box' : 'err-box'}>
+          {result.ok ? (result.mocked ? result.message : `נשלחו ${result.added} פריטים${result.skippedDuplicates ? `, ${result.skippedDuplicates} כפילויות דולגו` : ''}`)
+            : result.message}
+        </div>}
+        <div className="shop-actions">
+          <button className="primary" disabled={busy} onClick={send}>{busy ? 'שולח…' : 'שליחה ל-OurGroceries'}</button>
+          <button onClick={close}>סגירה</button>
+        </div>
       </div>
     </div></div>
   );
