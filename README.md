@@ -22,6 +22,15 @@ React + Vite + Hono, same pattern as Show Recommender. Free tiers only,
 - Every edit is audited; each recipe shows its change history, and the admin
   family view shows recent activity.
 
+## Design
+
+Design B, warm modern cards (selected by Eyal 2026-12-28): rounded photo
+cards, colorful category chips, sticky search, bottom navigation on phones,
+warm palette, rotating/crossfading home hero background, dish-themed recipe
+header with gradient overlay and a floating info card. The design only
+restyles existing capabilities; it adds no features (no recipe of the week,
+no favorites, no cook mode, no ratings, no meal planning).
+
 ## Recipes
 
 Explicit servings with unit; the servings control scales ingredient
@@ -54,7 +63,10 @@ each writes as that member. Base URL is the app origin. Header:
 
 - `GET /api/recipes?q=&category=&glutenFree=1&vegetarian=1&hasFreeze=1&maxTime=&addedBy=`
 - `GET /api/recipes/:id` (includes change history)
-- `POST /api/recipes` — create. Body fields: `title, category, description,
+- `POST /api/recipes` — create. A visual is mandatory (see Images below):
+  pass `imageBase64` + `imageContentType` + `imageAttribution`, or
+  `generatedVisual: true` for the generated fallback card; otherwise the
+  API returns `400 image_required`. Body fields: `title, category, description,
   prepMinutes, servings, servingsUnit, glutenFree, vegetarian,
   ingredients[{name,quantity,unit,note,glutenFreeRequired}], steps[],
   scalingGuidance, adaptations[{name,description,changes[{ingredient,
@@ -70,6 +82,25 @@ Never put real tokens in code, chat, or logs. Connector setup for each
 person's Muse happens separately with their own token.
 
 ## Images and storage caps
+
+Every recipe MUST have a visual; nothing ships imageless. Enforcement:
+`POST /api/recipes` requires `imageBase64` (photo) or an explicit
+`generatedVisual: true` (server-generated warm gradient card with the dish
+title, stored in R2 as SVG), and an edit cannot leave a recipe imageless.
+The manual add/edit form requires a photo or the generated-visual checkbox.
+
+Muse upload pipeline, in order:
+1. Source photo from the link/photo the user gave Muse, uploaded through
+   the API (`imageBase64`, compressed to ~1200px JPEG, <=400 KB).
+2. Otherwise a curated free photo (Pixabay preferred for R2 self-hosting,
+   Pexels manual download; Unsplash API hotlinking conflicts with R2),
+   uploaded with `imageAttribution {source, photographer, pageUrl, license}`,
+   which the recipe page displays as a credit line.
+3. Otherwise a Muse-generated dish image uploaded the same way, or as a
+   last resort `generatedVisual: true`.
+
+Demo recipes were backfilled with curated Pexels photos (attribution stored
+per recipe) by `scripts/backfill-demo-images.py` (idempotent, dev only).
 
 Photos are compressed in the browser (~1200px JPEG) before upload to R2.
 Hard caps keep usage inside the R2 free tier (overage bills, so caps are

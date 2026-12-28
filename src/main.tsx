@@ -22,6 +22,22 @@ function fmtQty(q: number | null): string {
   return String(Math.round(q * 100) / 100);
 }
 const CATEGORIES = ['מאפים', 'מרקים', 'קינוחים', 'עיקריות', 'סלטים', 'אחר'];
+const CATEGORY_COLORS: Record<string, string> = {
+  'מאפים': '#e07a3f', 'מרקים': '#c0392b', 'קינוחים': '#a04a7a',
+  'עיקריות': '#9a3b26', 'סלטים': '#4e7a3a', 'אחר': '#7c6a4f',
+};
+const catColor = (c: string) => CATEGORY_COLORS[c] || '#7c6a4f';
+async function compressToBase64(file: File): Promise<{ base64: string; contentType: string }> {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const blob: Blob = await new Promise((res) => canvas.toBlob((b) => res(b!), 'image/jpeg', 0.78));
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = ''; buf.forEach((b) => { bin += String.fromCharCode(b); });
+  return { base64: btoa(bin), contentType: 'image/jpeg' };
+}
 
 function App() {
   const [member, setMember] = useState<Member | null>(null);
@@ -34,6 +50,8 @@ function App() {
   const [notice, setNotice] = useState('');
   const [inviteState, setInviteState] = useState<any>(null);
   const [filters, setFilters] = useState({ q: '', category: '', glutenFree: false, vegetarian: false, hasFreeze: false, maxTime: '', addedBy: '' });
+  const [heroRecipes, setHeroRecipes] = useState<Recipe[]>([]);
+  const [heroIdx, setHeroIdx] = useState(0);
 
   const loadRecipes = async (f = filters) => {
     const p = new URLSearchParams();
@@ -48,6 +66,7 @@ function App() {
     api('/api/me').then((j) => setMember(j.member)).catch(() => {});
     api('/api/members/public').then((j) => setMembersPublic(j.members)).catch(() => {});
     loadRecipes().catch(() => {});
+    api('/api/recipes').then((j) => setHeroRecipes(j.recipes.filter((r: any) => r.images?.length).slice(0, 5))).catch(() => {});
     const inv = new URLSearchParams(location.search).get('invite');
     if (inv) {
       api('/api/invite/peek', { method: 'POST', body: JSON.stringify({ token: inv }) })
@@ -57,6 +76,11 @@ function App() {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   }, []);
   useEffect(() => { const t = setTimeout(() => loadRecipes().catch(() => {}), 250); return () => clearTimeout(t); }, [filters]);
+  useEffect(() => {
+    if (heroRecipes.length < 2) return;
+    const t = setInterval(() => setHeroIdx((i) => (i + 1) % heroRecipes.length), 4000);
+    return () => clearInterval(t);
+  }, [heroRecipes.length]);
 
   const openRecipe = async (id: string) => {
     const j = await api(`/api/recipes/${id}`); setCurrent(j.recipe); setHistory(j.history); setView('recipe');
@@ -84,11 +108,39 @@ function App() {
       )}
       {view === 'list' && (
         <main>
+          {!!heroRecipes.length && (
+            <section className="hero" aria-label="מתכונים מהספר">
+              {heroRecipes.map((r, i) => (
+                <img key={r.id} src={`/api/images/${r.images[0]}`} alt=""
+                  className={i === heroIdx % heroRecipes.length ? 'hero-img active' : 'hero-img'} />
+              ))}
+              <div className="hero-overlay">
+                <h1>מה מבשלים היום?</h1>
+                <p>{heroRecipes[heroIdx % heroRecipes.length]?.title} · ספר המתכונים המשפחתי</p>
+                <div className="hero-dots">
+                  {heroRecipes.map((r, i) => (
+                    <button key={r.id} aria-label={r.title}
+                      className={i === heroIdx % heroRecipes.length ? 'dot active' : 'dot'}
+                      onClick={() => setHeroIdx(i)} />
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+          <div className="search-bar">
+            <input placeholder="חיפוש מתכון או מרכיב…" value={filters.q}
+              onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
+          </div>
+          <div className="chips" role="group" aria-label="קטגוריות">
+            <button className={!filters.category ? 'chip active' : 'chip'}
+              onClick={() => setFilters({ ...filters, category: '' })}>הכל</button>
+            {CATEGORIES.map((c) => (
+              <button key={c} className={filters.category === c ? 'chip active' : 'chip'}
+                style={{ ['--chip' as any]: catColor(c) }}
+                onClick={() => setFilters({ ...filters, category: filters.category === c ? '' : c })}>{c}</button>
+            ))}
+          </div>
           <div className="filters">
-            <input placeholder="חיפוש מתכון או מרכיב…" value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
-            <select value={filters.category} onChange={(e) => setFilters({ ...filters, category: e.target.value })}>
-              <option value="">כל הקטגוריות</option>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-            </select>
             <select value={filters.addedBy} onChange={(e) => setFilters({ ...filters, addedBy: e.target.value })}>
               <option value="">הוסיף: כולם</option>{membersPublic.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
@@ -102,16 +154,23 @@ function App() {
           <div className="grid">
             {recipes.map((r) => (
               <article key={r.id} className="card" onClick={() => openRecipe(r.id)}>
-                {r.images?.[0] && <img src={`/api/images/${r.images[0]}`} alt="" />}
-                <h3>{r.title} {r.demo && <span className="demo">דמו</span>}</h3>
-                <p>{r.description}</p>
-                <div className="tags">
-                  <span>{r.category}</span>{r.prepMinutes && <span>{r.prepMinutes} דק׳</span>}
-                  <span>{r.servings} {r.servingsUnit}</span>
-                  {r.glutenFree && <span>ללא גלוטן</span>}{r.vegetarian && <span>צמחוני</span>}
-                  {r.freeze?.mode === 'planned' && <span>❄️ מתוכנן להקפאה</span>}
-                  {r.freeze?.mode === 'available' && <span>❄️ אפשר להקפיא</span>}
-                  {r.addedByName && <span>הוסיף: {r.addedByName}</span>}
+                <div className="card-photo">
+                  {r.images?.[0]
+                    ? <img src={`/api/images/${r.images[0]}`} alt={r.title} loading="lazy" />
+                    : <div className="card-photo-fallback">🍲</div>}
+                  <span className="cat-chip" style={{ background: catColor(r.category) }}>{r.category}</span>
+                  {r.freeze?.mode === 'planned' && <span className="freeze-badge">❄️ מתוכנן להקפאה</span>}
+                  {r.freeze?.mode === 'available' && <span className="freeze-badge">❄️ אפשר להקפיא</span>}
+                </div>
+                <div className="card-body">
+                  <h3>{r.title} {r.demo && <span className="demo">דמו</span>}</h3>
+                  <p>{r.description}</p>
+                  <div className="tags">
+                    {r.prepMinutes && <span>⏱ {r.prepMinutes} דק׳</span>}
+                    <span>{r.servings} {r.servingsUnit}</span>
+                    {r.glutenFree && <span>ללא גלוטן</span>}{r.vegetarian && <span>צמחוני</span>}
+                    {r.addedByName && <span>הוסיף: {r.addedByName}</span>}
+                  </div>
                 </div>
               </article>
             ))}
@@ -175,27 +234,42 @@ function RecipeView({ recipe, history, member, onEdit, reload, setNotice, onDele
   const changeFor = (ing: Ingredient) => adaptation?.changes?.find((ch: any) =>
     ing.name.includes(ch.ingredient) || ch.ingredient.includes(ing.name));
   const uploadImage = async (file: File) => {
-    const bmp = await createImageBitmap(file);
-    const scale = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
-    canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    const blob: Blob = await new Promise((res) => canvas.toBlob((b) => res(b!), 'image/jpeg', 0.78));
-    const buf = new Uint8Array(await blob.arrayBuffer());
-    let bin = ''; buf.forEach((b) => { bin += String.fromCharCode(b); });
     try {
+      const { base64, contentType } = await compressToBase64(file);
       await api(`/api/recipes/${recipe.id}/images`, { method: 'POST',
-        body: JSON.stringify({ base64: btoa(bin), contentType: 'image/jpeg' }) });
+        body: JSON.stringify({ base64, contentType }) });
       setNotice('התמונה נוספה'); reload();
     } catch (e: any) { setNotice(e.message); }
   };
   return (
     <main className="recipe">
-      <h1>{recipe.title} {recipe.demo && <span className="demo">דמו</span>}</h1>
-      <p className="muted">{recipe.category} · {recipe.prepMinutes ? `${recipe.prepMinutes} דקות · ` : ''}
-        {recipe.addedByName && `הוסיף: ${recipe.addedByName} · `}עודכן {new Date(recipe.updatedAt).toLocaleDateString('he-IL')}</p>
-      <p>{recipe.description}</p>
-      {!!recipe.images?.length && <div className="photos">{recipe.images.map((k: string) =>
+      <section className="recipe-hero">
+        {recipe.images?.[0]
+          ? <img src={`/api/images/${recipe.images[0]}`} alt={recipe.title} />
+          : <div className="card-photo-fallback big">🍲</div>}
+        <div className="recipe-hero-overlay">
+          <span className="cat-chip" style={{ background: catColor(recipe.category) }}>{recipe.category}</span>
+          <h1>{recipe.title} {recipe.demo && <span className="demo">דמו</span>}</h1>
+        </div>
+      </section>
+      <div className="info-card">
+        {recipe.prepMinutes && <span>⏱ {recipe.prepMinutes} דקות</span>}
+        <span>🍽 {recipe.servings} {recipe.servingsUnit}</span>
+        {recipe.glutenFree && <span>ללא גלוטן</span>}
+        {recipe.vegetarian && <span>צמחוני</span>}
+        {recipe.freeze?.mode === 'planned' && <span>❄️ מתוכנן להקפאה</span>}
+        {recipe.freeze?.mode === 'available' && <span>❄️ אפשר להקפיא</span>}
+        {recipe.addedByName && <span>הוסיף: {recipe.addedByName}</span>}
+        <span className="muted">עודכן {new Date(recipe.updatedAt).toLocaleDateString('he-IL')}</span>
+      </div>
+      {recipe.imageAttribution?.photographer && (
+        <p className="attribution">צילום: {recipe.imageAttribution.pageUrl
+          ? <a href={recipe.imageAttribution.pageUrl} target="_blank" rel="noreferrer">{recipe.imageAttribution.photographer}</a>
+          : recipe.imageAttribution.photographer}
+          {recipe.imageAttribution.source ? ` · ${recipe.imageAttribution.source}` : ''}</p>
+      )}
+      <p className="recipe-desc">{recipe.description}</p>
+      {recipe.images?.length > 1 && <div className="photos">{recipe.images.slice(1).map((k: string) =>
         <img key={k} src={`/api/images/${k}`} alt="" />)}</div>}
       <section className="panel">
         <h2>מנות</h2>
@@ -339,6 +413,10 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
     adaptationsText: '', freeze: { mode: 'none', howToFreeze: '', serveFromFrozen: '', storageDuration: '', noneReason: '' },
     freezeSupplies: '', sourceUrl: '' });
   const [err, setErr] = useState('');
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState('');
+  const [generatedVisual, setGeneratedVisual] = useState(false);
+  const hasVisual = !!(initial?.images?.length);
   const set = (k: string, v: any) => setF({ ...f, [k]: v });
   const setFreeze = (k: string, v: any) => setF({ ...f, freeze: { ...f.freeze, [k]: v } });
   const save = async () => {
@@ -354,12 +432,20 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
           const [replacement, reason] = (rest || '').split('::').map((s) => s.trim());
           return { ingredient, replacement: replacement || '', reason: reason || '' }; }) };
     }) : [];
-    const body = { title: f.title, category: f.category, description: f.description,
+    if (!hasVisual && !photo && !generatedVisual) {
+      setErr('כל מתכון חייב תמונה: צרפו תמונה של המנה, או סמנו שימוש בתמונה מג׳ונרטת.');
+      return;
+    }
+    const body: any = { title: f.title, category: f.category, description: f.description,
       prepMinutes: Number(f.prepMinutes) || null, servings: Number(f.servings) || 4, servingsUnit: f.servingsUnit,
       glutenFree: f.glutenFree, vegetarian: f.vegetarian, ingredients,
       steps: f.stepsText.split('\n').filter(Boolean), scalingGuidance: f.scalingGuidance, adaptations,
       freeze: { ...f.freeze, supplies: f.freezeSupplies.split(',').map((s: string) => s.trim()).filter(Boolean) },
-      sourceUrl: f.sourceUrl || '' };
+      sourceUrl: f.sourceUrl || '', generatedVisual };
+    if (photo) {
+      const { base64, contentType } = await compressToBase64(photo);
+      body.imageBase64 = base64; body.imageContentType = contentType;
+    }
     try {
       if (initial?.id) { await api(`/api/recipes/${initial.id}`, { method: 'PUT', body: JSON.stringify(body) }); onSaved(initial.id); }
       else { const j = await api('/api/recipes', { method: 'POST', body: JSON.stringify(body) }); onSaved(j.id); }
@@ -377,6 +463,24 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
         <label>יחידה<input value={f.servingsUnit} onChange={(e) => set('servingsUnit', e.target.value)} /></label>
       </div>
       <label>תיאור<textarea value={f.description} onChange={(e) => set('description', e.target.value)} /></label>
+      <div className="photo-field">
+        <span className="photo-label">תמונת המנה {hasVisual ? '(יש תמונה, אפשר להוסיף עוד)' : '(חובה)'}</span>
+        {(photoPreview || initial?.images?.[0]) &&
+          <img className="photo-preview" src={photoPreview || `/api/images/${initial.images[0]}`} alt="" />}
+        <label className="file-btn">בחירת תמונה
+          <input type="file" accept="image/*" hidden onChange={(e) => {
+            const file = e.target.files?.[0] || null;
+            setPhoto(file); setPhotoPreview(file ? URL.createObjectURL(file) : '');
+            if (file) setGeneratedVisual(false);
+          }} /></label>
+        {!hasVisual && !photo && (
+          <label className="generated-check">
+            <input type="checkbox" checked={generatedVisual}
+              onChange={(e) => setGeneratedVisual(e.target.checked)} />
+            אין לי תמונה, להשתמש בתמונה מג׳ונרטת עם שם המנה
+          </label>
+        )}
+      </div>
       <div className="row">
         <label><input type="checkbox" checked={f.glutenFree} onChange={(e) => set('glutenFree', e.target.checked)} /> ללא גלוטן</label>
         <label><input type="checkbox" checked={f.vegetarian} onChange={(e) => set('vegetarian', e.target.checked)} /> צמחוני</label>

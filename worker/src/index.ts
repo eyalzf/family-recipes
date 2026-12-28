@@ -160,14 +160,57 @@ function normalizeRecipe(input: any): RecipeData {
       storageDuration: freeze.storageDuration || '', supplies: Array.isArray(freeze.supplies) ? freeze.supplies : [],
       noneReason: freeze.noneReason || '',
     },
-    images: Array.isArray(input.images) ? input.images : [],
+    images: Array.isArray(input.images) ? input.images.filter((k: any) => typeof k === 'string') : [],
+    imageAttribution: sanitizeAttribution(input.imageAttribution),
     sourceUrl: input.sourceUrl || '',
   };
 }
+// Every recipe must have a visual. Attribution metadata travels with the
+// recipe so curated free photos keep their credit (Pexels/Pixabay/source).
+function sanitizeAttribution(a: any): any {
+  if (!a || typeof a !== 'object') return null;
+  const clean = (v: any) => (typeof v === 'string' ? v.slice(0, 300) : '');
+  const out = { source: clean(a.source), photographer: clean(a.photographer),
+    pageUrl: clean(a.pageUrl), license: clean(a.license) };
+  return out.source || out.photographer || out.pageUrl ? out : null;
+}
+const escXml = (s: string) => s.replace(/[<>&"']/g, (ch) =>
+  ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' } as any)[ch]);
+// Generated fallback visual: warm gradient card with the dish title, so a
+// recipe can never ship imageless when no photo is available yet.
+function generatedVisualSvg(title: string, category: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0" stop-color="#f6c177"/><stop offset=".55" stop-color="#e07a3f"/><stop offset="1" stop-color="#9a3b26"/>` +
+    `</linearGradient></defs><rect width="1200" height="800" fill="url(#g)"/>` +
+    `<circle cx="1020" cy="120" r="260" fill="#ffffff" opacity=".14"/><circle cx="140" cy="700" r="300" fill="#ffffff" opacity=".10"/>` +
+    `<text x="600" y="380" font-size="150" text-anchor="middle">🍲</text>` +
+    `<text x="600" y="520" font-family="sans-serif" font-size="64" font-weight="bold" fill="#fff7ec" text-anchor="middle">${escXml(title)}</text>` +
+    `<text x="600" y="600" font-family="sans-serif" font-size="36" fill="#ffe3c2" text-anchor="middle">${escXml(category)}</text></svg>`;
+}
+async function storeImage(env: Env, recipeId: string, bytes: Uint8Array, contentType: string): Promise<string> {
+  if (bytes.byteLength > MAX_IMAGE_BYTES) throw Object.assign(new Error('image_too_large'), { status: 400 });
+  const total = await env.DB.prepare('SELECT COALESCE(SUM(size_bytes),0) AS s FROM images').first<any>();
+  if ((total?.s || 0) + bytes.byteLength > MAX_TOTAL_IMAGE_BYTES) throw Object.assign(new Error('storage_cap'), { status: 400 });
+  const ext = contentType === 'image/svg+xml' ? 'svg' : contentType === 'image/png' ? 'png' : 'jpg';
+  const key = `${recipeId}/${uid()}.${ext}`;
+  await env.IMAGES.put(key, bytes, { httpMetadata: { contentType } });
+  await env.DB.prepare('INSERT INTO images(key,recipe_id,size_bytes,created_at) VALUES(?,?,?,?)')
+    .bind(key, recipeId, bytes.byteLength, now()).run();
+  return key;
+}
+function decodeImageBody(body: any): { bytes: Uint8Array; contentType: string } | null {
+  if (!body?.imageBase64 || typeof body.imageBase64 !== 'string') return null;
+  const bytes = Uint8Array.from(atob(body.imageBase64), (ch) => ch.charCodeAt(0));
+  return { bytes, contentType: body.imageContentType || 'image/jpeg' };
+}
+const IMAGE_REQUIRED = { error: 'image_required',
+  message: 'כל מתכון חייב תמונה: צרפו תמונה, או בחרו במפורש בתמונה מג׳ונרטת (generatedVisual)' };
 const FIELD_LABELS: Record<string, string> = {
   title: 'שם', category: 'קטגוריה', description: 'תיאור', prepMinutes: 'זמן הכנה', servings: 'מנות',
   servingsUnit: 'יחידת מנות', glutenFree: 'ללא גלוטן', vegetarian: 'צמחוני', ingredients: 'מרכיבים',
   steps: 'שלבי הכנה', scalingGuidance: 'הנחיות שינוי מנות', adaptations: 'התאמות', freeze: 'מצב הקפאה', images: 'תמונות',
+  imageAttribution: 'קרדיט תמונה',
 };
 function diffSummary(oldD: any, newD: any): string {
   const changed: string[] = [];
@@ -218,19 +261,56 @@ app.get('/api/recipes/:id', async (c) => {
 });
 app.post('/api/recipes', async (c) => {
   const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'עריכה דורשת מכשיר רשום' }, 401);
-  const data = normalizeRecipe(await c.req.json().catch(() => ({})));
+  const body = await c.req.json().catch(() => ({}));
+  const data = normalizeRecipe(body);
   if (!data.title) return c.json({ error: 'title_required' }, 400);
+  // Mandatory visual: a photo (imageBase64) or an explicit generated fallback.
+  let image: { bytes: Uint8Array; contentType: string } | null = null;
+  try { image = decodeImageBody(body); } catch { return c.json({ error: 'image_invalid' }, 400); }
+  if (!image && body.generatedVisual !== true) return c.json(IMAGE_REQUIRED, 400);
+  if (image && image.bytes.byteLength > MAX_IMAGE_BYTES)
+    return c.json({ error: 'image_too_large', message: 'התמונה גדולה מדי אחרי דחיסה' }, 400);
+  if (!image) {
+    image = { bytes: new TextEncoder().encode(generatedVisualSvg(data.title, data.category)), contentType: 'image/svg+xml' };
+    data.imageAttribution = { source: 'generated', photographer: '', pageUrl: '', license: '' };
+  }
+  data.images = [];
   const id = await insertRecipe(c.env, data, m.id);
+  try {
+    data.images = [await storeImage(c.env, id, image.bytes, image.contentType)];
+  } catch (e: any) {
+    await c.env.DB.prepare('DELETE FROM recipes WHERE id=?').bind(id).run();
+    return c.json({ error: e.message || 'image_store_failed' }, e.status || 500);
+  }
+  await c.env.DB.prepare('UPDATE recipes SET data=? WHERE id=?').bind(JSON.stringify(data), id).run();
   await audit(c.env, id, m.id, 'created', `נוצר מתכון: ${data.title}${c.get('via') === 'api' ? ' (דרך Muse)' : ''}`);
-  return c.json({ id }, 201);
+  return c.json({ id, images: data.images }, 201);
 });
 app.put('/api/recipes/:id', async (c) => {
   const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'עריכה דורשת מכשיר רשום' }, 401);
   const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?').bind(c.req.param('id')).first<any>();
   if (!r) return c.json({ error: 'not_found' }, 404);
-  const data = normalizeRecipe(await c.req.json().catch(() => ({})));
+  const body = await c.req.json().catch(() => ({}));
+  const data = normalizeRecipe(body);
   if (!data.title) return c.json({ error: 'title_required' }, 400);
-  data.images = data.images.length ? data.images : JSON.parse(r.data).images || [];
+  const old = JSON.parse(r.data);
+  data.images = data.images.length ? data.images : old.images || [];
+  if (!data.imageAttribution) data.imageAttribution = old.imageAttribution || null;
+  let image: { bytes: Uint8Array; contentType: string } | null = null;
+  try { image = decodeImageBody(body); } catch { return c.json({ error: 'image_invalid' }, 400); }
+  if (image) {
+    if (data.images.length >= MAX_IMAGES_PER_RECIPE)
+      return c.json({ error: 'too_many_images', message: `עד ${MAX_IMAGES_PER_RECIPE} תמונות למתכון` }, 400);
+    try { data.images = [...data.images, await storeImage(c.env, r.id, image.bytes, image.contentType)]; }
+    catch (e: any) { return c.json({ error: e.message || 'image_store_failed' }, e.status || 500); }
+  } else if (!data.images.length) {
+    // An edit may not leave a recipe imageless either.
+    if (body.generatedVisual !== true) return c.json(IMAGE_REQUIRED, 400);
+    const svg = new TextEncoder().encode(generatedVisualSvg(data.title, data.category));
+    try { data.images = [await storeImage(c.env, r.id, svg, 'image/svg+xml')]; }
+    catch (e: any) { return c.json({ error: e.message || 'image_store_failed' }, e.status || 500); }
+    data.imageAttribution = { source: 'generated', photographer: '', pageUrl: '', license: '' };
+  }
   await c.env.DB.prepare(`UPDATE recipes SET title=?,category=?,gluten_free=?,vegetarian=?,prep_minutes=?,has_freeze=?,data=?,updated_at=? WHERE id=?`)
     .bind(data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0, data.prepMinutes,
       data.freeze.mode !== 'none' ? 1 : 0, JSON.stringify(data), now(), r.id).run();
@@ -254,16 +334,19 @@ app.post('/api/recipes/:id/images', async (c) => {
   if (!r) return c.json({ error: 'not_found' }, 404);
   const data = JSON.parse(r.data);
   if ((data.images || []).length >= MAX_IMAGES_PER_RECIPE) return c.json({ error: 'too_many_images', message: `עד ${MAX_IMAGES_PER_RECIPE} תמונות למתכון` }, 400);
-  const { base64, contentType } = await c.req.json().catch(() => ({}));
+  const { base64, contentType, attribution } = await c.req.json().catch(() => ({}));
   if (!base64) return c.json({ error: 'image_required' }, 400);
-  const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+  let bytes: Uint8Array;
+  try { bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0)); }
+  catch { return c.json({ error: 'image_invalid' }, 400); }
   if (bytes.byteLength > MAX_IMAGE_BYTES) return c.json({ error: 'image_too_large', message: 'התמונה גדולה מדי אחרי דחיסה' }, 400);
-  const total = await c.env.DB.prepare('SELECT COALESCE(SUM(size_bytes),0) AS s FROM images').first<any>();
-  if ((total?.s || 0) + bytes.byteLength > MAX_TOTAL_IMAGE_BYTES) return c.json({ error: 'storage_cap', message: 'הגענו לתקרת האחסון החינמית' }, 400);
-  const key = `${r.id}/${uid()}.jpg`;
-  await c.env.IMAGES.put(key, bytes, { httpMetadata: { contentType: contentType || 'image/jpeg' } });
-  await c.env.DB.prepare('INSERT INTO images(key,recipe_id,size_bytes,created_at) VALUES(?,?,?,?)').bind(key, r.id, bytes.byteLength, now()).run();
+  let key: string;
+  try { key = await storeImage(c.env, r.id, bytes, contentType || 'image/jpeg'); }
+  catch (e: any) { return c.json({ error: e.message || 'image_store_failed',
+    message: e.message === 'storage_cap' ? 'הגענו לתקרת האחסון החינמית' : undefined }, e.status || 500); }
   data.images = [...(data.images || []), key];
+  const attr = sanitizeAttribution(attribution);
+  if (attr) data.imageAttribution = attr;
   await c.env.DB.prepare('UPDATE recipes SET data=?,updated_at=? WHERE id=?').bind(JSON.stringify(data), now(), r.id).run();
   await audit(c.env, r.id, m.id, 'updated', 'שונה: תמונות');
   return c.json({ key });
