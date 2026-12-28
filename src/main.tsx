@@ -27,6 +27,14 @@ const CATEGORY_COLORS: Record<string, string> = {
   'עיקריות': '#9a3b26', 'סלטים': '#4e7a3a', 'אחר': '#7c6a4f',
 };
 const catColor = (c: string) => CATEGORY_COLORS[c] || '#7c6a4f';
+/* Temporary design-selection themes (dev): Eyal picks one, picker removed after. */
+const THEMES = [
+  { id: 'warm', name: 'חם ביתי' },
+  { id: 'dark', name: 'כהה ענברי' },
+  { id: 'herb', name: 'ירוק רענן' },
+  { id: 'med', name: 'ים תיכוני' },
+] as const;
+type ThemeId = typeof THEMES[number]['id'];
 async function compressToBase64(file: File): Promise<{ base64: string; contentType: string }> {
   const bmp = await createImageBitmap(file);
   const scale = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
@@ -52,6 +60,14 @@ function App() {
   const [filters, setFilters] = useState({ q: '', category: '', glutenFree: false, vegetarian: false, hasFreeze: false, maxTime: '', addedBy: '' });
   const [heroRecipes, setHeroRecipes] = useState<Recipe[]>([]);
   const [heroIdx, setHeroIdx] = useState(0);
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    const saved = localStorage.getItem('fr_theme');
+    return THEMES.some((t) => t.id === saved) ? saved as ThemeId : 'warm';
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('fr_theme', theme);
+  }, [theme]);
 
   const loadRecipes = async (f = filters) => {
     const p = new URLSearchParams();
@@ -84,16 +100,39 @@ function App() {
 
   const openRecipe = async (id: string) => {
     const j = await api(`/api/recipes/${id}`); setCurrent(j.recipe); setHistory(j.history); setView('recipe');
+    if (location.hash !== `#/recipe/${id}`) window.history.pushState(null, '', `#/recipe/${id}`);
     window.scrollTo(0, 0);
   };
+  const goList = () => {
+    setView('list');
+    if (location.hash) window.history.pushState(null, '', location.pathname + location.search);
+    window.scrollTo(0, 0);
+  };
+  /* Deep link: #/recipe/<id> opens that recipe; back control returns to list. */
+  useEffect(() => {
+    const fromHash = () => {
+      const m = location.hash.match(/^#\/recipe\/(.+)$/);
+      if (m) openRecipe(decodeURIComponent(m[1])).catch(() => goList());
+      else setView((v) => (v === 'recipe' ? 'list' : v));
+    };
+    fromHash();
+    window.addEventListener('hashchange', fromHash);
+    return () => window.removeEventListener('hashchange', fromHash);
+  }, []);
 
   return (
     <div className="app">
       <header>
-        <button className="logo" onClick={() => setView('list')}>🍲 ספר המתכונים המשפחתי</button>
+        <button className="logo" onClick={goList}>🍲 ספר המתכונים המשפחתי</button>
         {dev && <span className="dev-badge">DEV</span>}
+        <label className="theme-picker" title="בחירת ערכת צבעים (לבחירה, זמני)">
+          🎨
+          <select aria-label="ערכת צבעים" value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)}>
+            {THEMES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </label>
         <nav>
-          <button onClick={() => setView('list')}>מתכונים</button>
+          <button onClick={goList}>מתכונים</button>
           {member && <button onClick={() => { setCurrent(null); setView('edit'); }}>+ מתכון</button>}
           {member?.role === 'admin' && <button onClick={() => setView('family')}>משפחה</button>}
           {member
@@ -180,8 +219,9 @@ function App() {
       )}
       {view === 'recipe' && current && (
         <RecipeView recipe={current} history={history} member={member}
+          onBack={goList}
           onEdit={() => setView('edit')} reload={() => openRecipe(current.id)} setNotice={setNotice}
-          onDeleted={() => { setView('list'); loadRecipes(); }} />
+          onDeleted={() => { goList(); loadRecipes(); }} />
       )}
       {view === 'edit' && member && (
         <RecipeForm initial={current} onCancel={() => setView(current ? 'recipe' : 'list')}
@@ -223,7 +263,7 @@ function InviteModal({ state, close, onDone }: any) {
   );
 }
 
-function RecipeView({ recipe, history, member, onEdit, reload, setNotice, onDeleted }: any) {
+function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice, onDeleted }: any) {
   const [servings, setServings] = useState(recipe.servings);
   const [adaptIdx, setAdaptIdx] = useState(-1);
   const [freezeMode, setFreezeMode] = useState(recipe.freeze?.mode === 'planned');
@@ -241,8 +281,21 @@ function RecipeView({ recipe, history, member, onEdit, reload, setNotice, onDele
       setNotice('התמונה נוספה'); reload();
     } catch (e: any) { setNotice(e.message); }
   };
+  const infoItems: [string, string][] = [
+    ...(recipe.prepMinutes ? [['⏱', `${recipe.prepMinutes} דקות`] as [string, string]] : []),
+    ['🍽', `${recipe.servings} ${recipe.servingsUnit}`],
+    ...(recipe.glutenFree ? [['🌾', 'ללא גלוטן'] as [string, string]] : []),
+    ...(recipe.vegetarian ? [['🥦', 'צמחוני'] as [string, string]] : []),
+    ...(recipe.freeze?.mode === 'planned' ? [['❄️', 'מתוכנן להקפאה'] as [string, string]] : []),
+    ...(recipe.freeze?.mode === 'available' ? [['❄️', 'אפשר להקפיא'] as [string, string]] : []),
+    ...(recipe.addedByName ? [['👤', `הוסיף: ${recipe.addedByName}`] as [string, string]] : []),
+    ['🗓', `עודכן ${new Date(recipe.updatedAt).toLocaleDateString('he-IL')}`],
+  ];
   return (
     <main className="recipe">
+      <button className="back-btn" onClick={onBack} aria-label="חזרה לרשימת המתכונים">
+        <span className="back-arrow" aria-hidden="true">→</span> חזרה למתכונים
+      </button>
       <section className="recipe-hero">
         {recipe.images?.[0]
           ? <img src={`/api/images/${recipe.images[0]}`} alt={recipe.title} />
@@ -253,14 +306,9 @@ function RecipeView({ recipe, history, member, onEdit, reload, setNotice, onDele
         </div>
       </section>
       <div className="info-card">
-        {recipe.prepMinutes && <span>⏱ {recipe.prepMinutes} דקות</span>}
-        <span>🍽 {recipe.servings} {recipe.servingsUnit}</span>
-        {recipe.glutenFree && <span>ללא גלוטן</span>}
-        {recipe.vegetarian && <span>צמחוני</span>}
-        {recipe.freeze?.mode === 'planned' && <span>❄️ מתוכנן להקפאה</span>}
-        {recipe.freeze?.mode === 'available' && <span>❄️ אפשר להקפיא</span>}
-        {recipe.addedByName && <span>הוסיף: {recipe.addedByName}</span>}
-        <span className="muted">עודכן {new Date(recipe.updatedAt).toLocaleDateString('he-IL')}</span>
+        {infoItems.map(([icon, text], i) => (
+          <span className="info-item" key={i}><span className="info-icon" aria-hidden="true">{icon}</span>{text}</span>
+        ))}
       </div>
       {recipe.imageAttribution?.photographer && (
         <p className="attribution">צילום: {recipe.imageAttribution.pageUrl
@@ -271,67 +319,81 @@ function RecipeView({ recipe, history, member, onEdit, reload, setNotice, onDele
       <p className="recipe-desc">{recipe.description}</p>
       {recipe.images?.length > 1 && <div className="photos">{recipe.images.slice(1).map((k: string) =>
         <img key={k} src={`/api/images/${k}`} alt="" />)}</div>}
-      <section className="panel">
-        <h2>מנות</h2>
-        <div className="row">
-          <button onClick={() => setServings(Math.max(1, servings - 1))}>−</button>
+
+      <div className="variations-bar" role="group" aria-label="אפשרויות המתכון">
+        <span className="var-group servings-ctl">
+          <span className="var-label">מנות</span>
+          <button aria-label="פחות מנות" onClick={() => setServings(Math.max(1, servings - 1))}>−</button>
           <strong>{servings} {recipe.servingsUnit}</strong>
-          <button onClick={() => setServings(servings + 1)}>+</button>
-          {servings !== recipe.servings && <button onClick={() => setServings(recipe.servings)}>איפוס ל-{recipe.servings}</button>}
-        </div>
-        {servings !== recipe.servings && recipe.scalingGuidance &&
-          <p className="guidance">💡 {recipe.scalingGuidance}</p>}
-      </section>
-      {!!recipe.adaptations?.length && (
-        <section className="panel"><h2>התאמות</h2>
-          <div className="row">
-            <button className={adaptIdx === -1 ? 'primary' : ''} onClick={() => setAdaptIdx(-1)}>מקורי</button>
+          <button aria-label="עוד מנות" onClick={() => setServings(servings + 1)}>+</button>
+          {servings !== recipe.servings &&
+            <button className="var-reset" onClick={() => setServings(recipe.servings)}>איפוס</button>}
+        </span>
+        {!!recipe.adaptations?.length && (
+          <span className="var-group segmented">
+            <button className={adaptIdx === -1 ? 'active' : ''} onClick={() => setAdaptIdx(-1)}>מקורי</button>
             {recipe.adaptations.map((a: any, i: number) =>
-              <button key={i} className={adaptIdx === i ? 'primary' : ''} onClick={() => setAdaptIdx(i)}>{a.name}</button>)}
-          </div>
-          {adaptation && <><p>{adaptation.description}</p>
-            <p className="muted">רק מוצרים שמסומנים במפורש ללא גלוטן נחשבים בטוחים.</p></>}
-        </section>
-      )}
-      {recipe.freeze?.mode !== 'none' ? (
-        <section className="panel">
-          <h2>❄️ {recipe.freeze.mode === 'planned' ? 'מתוכנן להקפאה' : 'אפשר להקפיא'}</h2>
-          <div className="row">
-            <button className={freezeMode ? 'primary' : ''} onClick={() => setFreezeMode(true)}>מצב הקפאה</button>
-            <button className={!freezeMode ? 'primary' : ''} onClick={() => setFreezeMode(false)}>הגשה מיידית</button>
-          </div>
-          {freezeMode && <div>
-            <p><strong>איך מקפיאים:</strong> {recipe.freeze.howToFreeze}</p>
-            <p><strong>הגשה מהקפאה:</strong> {recipe.freeze.serveFromFrozen}</p>
-            <p><strong>שמירה:</strong> {recipe.freeze.storageDuration}</p>
-          </div>}
-        </section>
-      ) : recipe.freeze?.noneReason && <p className="muted">לא מתאים להקפאה: {recipe.freeze.noneReason}</p>}
-      <section><h2>מרכיבים ל-{servings} {recipe.servingsUnit}</h2>
-        <ul className="ingredients">
-          {recipe.ingredients.map((ing: Ingredient, i: number) => {
-            const ch = changeFor(ing);
-            return <li key={i} className={ch ? 'changed' : ''}>
-              {ing.quantity != null && <strong>{fmtQty(ing.quantity * factor)} {ing.unit} </strong>}
-              {ch ? <><s>{ing.name}</s> ← <strong>{ch.replacement}</strong> <span className="muted">({ch.reason})</span></> : ing.name}
-              {ing.note && <span className="muted"> · {ing.note}</span>}
-            </li>;
-          })}
-        </ul>
-      </section>
-      <section><h2>הכנה</h2><ol>{recipe.steps.map((s: string, i: number) => <li key={i}>{s}</li>)}</ol></section>
-      <div className="row actions">
-        <button className="primary" onClick={() => member ? setShopping(true) : setNotice('שליחה לרשימת הקניות דורשת מכשיר רשום')}>
-          🛒 לרשימת הקניות</button>
-        {member && <button onClick={onEdit}>עריכה</button>}
-        {member && <label className="file-btn">הוספת תמונה
-          <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && uploadImage(e.target.files[0])} /></label>}
-        {member && (member.role === 'admin' || recipe.addedBy === member.id) &&
-          <button className="danger" onClick={async () => {
-            if (confirm(`למחוק את "${recipe.title}"?`)) {
-              await api(`/api/recipes/${recipe.id}`, { method: 'DELETE' }); onDeleted();
-            }}}>מחיקה</button>}
+              <button key={i} className={adaptIdx === i ? 'active' : ''} onClick={() => setAdaptIdx(i)}>{a.name}</button>)}
+          </span>
+        )}
+        {recipe.freeze?.mode !== 'none' && (
+          <span className="var-group segmented">
+            <button className={freezeMode ? 'active' : ''} onClick={() => setFreezeMode(true)}>❄️ הקפאה</button>
+            <button className={!freezeMode ? 'active' : ''} onClick={() => setFreezeMode(false)}>הגשה מיידית</button>
+          </span>
+        )}
       </div>
+      {servings !== recipe.servings && recipe.scalingGuidance &&
+        <p className="guidance">💡 {recipe.scalingGuidance}</p>}
+      {adaptation && <p className="adapt-note">{adaptation.description}
+        <span className="muted"> רק מוצרים שמסומנים במפורש ללא גלוטן נחשבים בטוחים.</span></p>}
+
+      <div className="recipe-columns">
+        <section className="col-ingredients">
+          <h2>מרכיבים ל-{servings} {recipe.servingsUnit}</h2>
+          <ul className="ingredients">
+            {recipe.ingredients.map((ing: Ingredient, i: number) => {
+              const ch = changeFor(ing);
+              return <li key={i} className={ch ? 'changed' : ''}>
+                {ing.quantity != null && <strong>{fmtQty(ing.quantity * factor)} {ing.unit} </strong>}
+                {ch ? <><s>{ing.name}</s> ← <strong>{ch.replacement}</strong> <span className="muted">({ch.reason})</span></> : ing.name}
+                {ing.note && <span className="muted"> · {ing.note}</span>}
+              </li>;
+            })}
+          </ul>
+          <button className="primary shopping-btn"
+            onClick={() => member ? setShopping(true) : setNotice('שליחה לרשימת הקניות דורשת מכשיר רשום')}>
+            <span aria-hidden="true">🛒</span> להוסיף לעגלת הקניות
+          </button>
+        </section>
+        <section className="col-steps">
+          <h2>הכנה</h2>
+          <ol>{recipe.steps.map((s: string, i: number) => <li key={i}>{s}</li>)}</ol>
+        </section>
+      </div>
+
+      {recipe.freeze?.mode !== 'none' ? freezeMode && (
+        <section className="panel freeze-panel">
+          <h2>❄️ {recipe.freeze.mode === 'planned' ? 'מתוכנן להקפאה' : 'אפשר להקפיא'}</h2>
+          <p><strong>איך מקפיאים:</strong> {recipe.freeze.howToFreeze}</p>
+          <p><strong>הגשה מהקפאה:</strong> {recipe.freeze.serveFromFrozen}</p>
+          <p><strong>שמירה:</strong> {recipe.freeze.storageDuration}</p>
+        </section>
+      ) : recipe.freeze?.noneReason &&
+        <p className="muted freeze-none">לא מתאים להקפאה: {recipe.freeze.noneReason}</p>}
+
+      {member && (
+        <div className="row actions">
+          <button onClick={onEdit}>עריכה</button>
+          <label className="file-btn">הוספת תמונה
+            <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && uploadImage(e.target.files[0])} /></label>
+          {(member.role === 'admin' || recipe.addedBy === member.id) &&
+            <button className="danger" onClick={async () => {
+              if (confirm(`למחוק את "${recipe.title}"?`)) {
+                await api(`/api/recipes/${recipe.id}`, { method: 'DELETE' }); onDeleted();
+              }}}>מחיקה</button>}
+        </div>
+      )}
       {shopping && <ShoppingSheet recipe={recipe} servings={servings} factor={factor}
         adaptation={adaptation} freezeMode={freezeMode} close={() => setShopping(false)} setNotice={setNotice} />}
       <section className="panel"><h2>היסטוריית שינויים</h2>

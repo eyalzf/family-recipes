@@ -31,6 +31,20 @@ header with gradient overlay and a floating info card. The design only
 restyles existing capabilities; it adds no features (no recipe of the week,
 no favorites, no cook mode, no ratings, no meal planning).
 
+Recipe page: back control to the list (deep links `#/recipe/<id>` work and
+back returns to the list), aligned info row, one minimal variations row
+(servings, adaptations, freeze switch), ingredients and instructions side
+by side (stacked on phones, ingredients first), shopping button
+(להוסיף לעגלת הקניות) under the ingredients, freeze guidelines below the
+recipe.
+
+Temporary color-theme picker in the header (per-device, for Eyal's
+selection; remove once he picks): חם ביתי (current warm B, default),
+כהה ענברי (dark brown-charcoal, amber #C96511 + antique gold, Dribbble-
+inspired style only), ירוק רענן (off-white, sage #71847D, deep green),
+ים תיכוני (sand/white, deep teal-blue, coral). Themes are CSS variables
+(`data-theme` on `<html>`, persisted in localStorage).
+
 ## Recipes
 
 Explicit servings with unit; the servings control scales ingredient
