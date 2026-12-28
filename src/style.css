@@ -239,3 +239,106 @@ button.danger { border-color: var(--danger); }
   .shop-row .shop-qty-none { display: none; }
   .shop-name { flex-wrap: wrap; }
 }
+
+/* Custom dropdowns (dark amber) replacing native selects */
+.dropdown { position: relative; display: inline-flex; }
+.dropdown-trigger {
+  display: inline-flex; align-items: center; gap: 8px; width: 100%;
+  padding: 10px 16px; border-radius: 999px; font-weight: 600; min-height: 44px;
+  background: var(--surface); border: 1px solid var(--line); color: var(--ink);
+}
+.dropdown-trigger:hover { border-color: var(--accent); background: var(--hover); }
+.dropdown-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dropdown[aria-expanded="true"] .dropdown-trigger, .dropdown-trigger[aria-expanded="true"] {
+  border-color: var(--accent); box-shadow: 0 0 0 3px rgba(232,147,12,.18);
+}
+.dropdown-label { flex: 1; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dropdown-icon { flex: none; display: inline-flex; align-items: center; line-height: 1; font-size: 1.05rem; }
+.dropdown-chevron { flex: none; color: var(--accent); font-size: .95rem; line-height: 1; transition: transform .18s; }
+.dropdown-chevron.open { transform: rotate(180deg); }
+.dropdown-menu {
+  position: fixed; z-index: 60; max-height: 320px; overflow-y: auto;
+  background: #2b211a; border: 1px solid var(--line); border-radius: 18px;
+  padding: 6px; box-shadow: 0 18px 44px rgba(0,0,0,.55);
+  animation: dropdown-in .14s ease;
+}
+@keyframes dropdown-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.dropdown-option {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 46px;
+  padding: 9px 13px; border: none; border-radius: 12px; background: transparent;
+  color: var(--ink); font-size: .98rem; text-align: start;
+}
+.dropdown-option:hover, .dropdown-option.active { background: var(--soft); }
+.dropdown-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dropdown-option.selected { color: var(--soft-ink); font-weight: 800; }
+.dropdown-check { flex: none; width: 18px; text-align: center; color: var(--accent); font-weight: 900; }
+.filters .filter-dropdown { flex: 1 1 170px; }
+.filters .filter-dropdown .dropdown-trigger { padding: 8px 15px; }
+.field { display: block; margin: 12px 0; font-weight: 600; }
+.field-label { display: block; margin-bottom: 6px; }
+.field .dropdown { display: flex; }
+.row .field { flex: 1 1 140px; margin: 0; }
+.members-table td .role-dropdown .dropdown-trigger { width: auto; min-height: 38px; padding: 6px 14px; }
+.modal .field { margin: 12px 0; }
+
+/* Category selector icons */
+.chip { display: inline-flex; align-items: center; gap: 7px; min-height: 42px; }
+.chip-icon { display: inline-flex; align-items: center; line-height: 1; font-size: 1.08rem; }
+
+/* Mobile single-line rows: scroll horizontally with fade-edge hint,
+   items never shrink or wrap; headline info wraps into aligned cells.
+   Approved by Eyal 2026-12-28. No text shrinking. */
+@media (max-width: 720px) {
+  .chips, .filters, .variations-bar {
+    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    padding-inline: 2px;
+    mask-image: linear-gradient(to left, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to left, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+  }
+  .chips::-webkit-scrollbar, .filters::-webkit-scrollbar,
+  .variations-bar::-webkit-scrollbar { display: none; }
+  .chips .chip, .filters > *, .variations-bar > * { flex: none; }
+  .filters .filter-dropdown { flex: none; min-width: 178px; }
+  .filters label { white-space: nowrap; min-height: 44px; }
+  .variations-bar .var-label { display: inline; }
+  .variations-bar .segmented button, .servings-ctl strong { white-space: nowrap; }
+  .freeze-body .segmented { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .freeze-body .segmented::-webkit-scrollbar { display: none; }
+  /* Headline info: wrap into tidy aligned icon+text cells, two per row */
+  .info-card { gap: 10px 14px; padding: 14px 16px; }
+  .info-item { flex: 1 1 42%; min-width: 0; }
+  /* Bottom nav: never wrap or shrink labels */
+  header nav { overflow-x: auto; scrollbar-width: none; }
+  header nav::-webkit-scrollbar { display: none; }
+  header nav button, header nav .anon { flex: none; white-space: nowrap; min-height: 44px; }
+  /* Action rows wrap as whole buttons, labels intact */
+  .row.actions button, .row.actions .file-btn, .modal .row button { white-space: nowrap; min-height: 44px; }
+  .dropdown-option { min-height: 48px; }
+}
+@media (max-width: 720px) {
+  .info-item { white-space: nowrap; min-height: 26px; }
+  .variations-bar .segmented button { min-height: 40px; padding: 8px 13px; }
+  .variations-bar .servings-ctl button { min-height: 40px; min-width: 40px; }
+  .freeze-body .segmented button { min-height: 40px; }
+}
+
+/* Rule (Eyal 2026-12-28): only actionable rows scroll on mobile;
+   view-only rows wrap tidily and are never hidden behind scrolling. */
+@media (max-width: 720px) {
+  /* Actionable: single-line scrollable with fade edge */
+  .row.actions, .modal .row, .hero-dots {
+    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-inline: 2px;
+    mask-image: linear-gradient(to left, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to left, transparent 0, #000 22px, #000 calc(100% - 22px), transparent 100%);
+  }
+  .row.actions::-webkit-scrollbar, .modal .row::-webkit-scrollbar,
+  .hero-dots::-webkit-scrollbar { display: none; }
+  .row.actions > *, .modal .row > *, .hero-dots > * { flex: none; }
+  /* View-only: always wrap, never scroll */
+  .info-card, .tags, .attribution, .recipe-desc, .guidance, .adapt-note,
+  .history li, .card-body p { overflow: visible; }
+  .tags { flex-wrap: wrap; }
+  .tags span { white-space: normal; }
+}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import './style.css';
 
 type Member = { id: string; name: string; role: 'editor' | 'admin' };
@@ -56,6 +57,105 @@ const CATEGORY_COLORS: Record<string, string> = {
   'עיקריות': '#9a3b26', 'סלטים': '#4e7a3a', 'אחר': '#7c6a4f',
 };
 const catColor = (c: string) => CATEGORY_COLORS[c] || '#7c6a4f';
+const CATEGORY_ICONS: Record<string, string> = {
+  'הכל': '🍽️', 'מאפים': '🥐', 'מרקים': '🍲', 'קינוחים': '🍰', 'עיקריות': '🍗',
+  'סלטים': '🥗', 'ארוחת בוקר': '🍳', 'פסטה': '🍝', 'אחר': '🍴',
+};
+const catIcon = (c: string) => CATEGORY_ICONS[c] || '🍽️';
+
+type DropdownOption = { value: string; label: string; icon?: string };
+/* Custom dark-amber dropdown replacing native <select>: pill trigger with
+   chevron, fixed-position popover (never clipped by table/modal overflow),
+   selected check, full keyboard support, outside-click close, RTL. */
+function Dropdown({ value, options, onChange, ariaLabel, className }: {
+  value: string; options: DropdownOption[]; onChange: (v: string) => void;
+  ariaLabel?: string; className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number; up: boolean } | null>(null);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selectedIdx = Math.max(0, options.findIndex((o) => o.value === value));
+  const selected = options[selectedIdx];
+
+  const place = () => {
+    const r = triggerRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const width = Math.min(Math.max(r.width, 190), window.innerWidth - 16);
+    // RTL: align menu's inline-start (right) edge with the trigger's.
+    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+    const menuH = Math.min(options.length * 46 + 12, 320);
+    const up = r.bottom + menuH + 8 > window.innerHeight && r.top > menuH;
+    setPos({ top: up ? r.top - menuH - 6 : r.bottom + 6, left, width, up });
+  };
+  const openMenu = (idx = selectedIdx) => { setActive(idx); place(); setOpen(true); };
+  const closeMenu = (refocus = false) => { setOpen(false); if (refocus) triggerRef.current?.focus(); };
+  const choose = (i: number) => { onChange(options[i].value); closeMenu(true); };
+
+  useEffect(() => {
+    if (!open) return;
+    menuRef.current?.querySelector<HTMLElement>(`[data-idx="${active}"]`)?.focus();
+  }, [open, active]);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onScrollResize = () => place();
+    document.addEventListener('pointerdown', onDoc);
+    window.addEventListener('resize', onScrollResize);
+    window.addEventListener('scroll', onScrollResize, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDoc);
+      window.removeEventListener('resize', onScrollResize);
+      window.removeEventListener('scroll', onScrollResize, true);
+    };
+  }, [open, options.length]);
+
+  const onTriggerKey = (e: React.KeyboardEvent) => {
+    if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
+      e.preventDefault();
+      openMenu(e.key === 'ArrowUp' ? options.length - 1 : selectedIdx);
+    }
+  };
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive((active + 1) % options.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((active - 1 + options.length) % options.length); }
+    else if (e.key === 'Home') { e.preventDefault(); setActive(0); }
+    else if (e.key === 'End') { e.preventDefault(); setActive(options.length - 1); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(active); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+    else if (e.key === 'Tab') closeMenu();
+  };
+  return (
+    <span className={`dropdown ${className || ''}`} ref={rootRef}>
+      <button type="button" ref={triggerRef} className="dropdown-trigger"
+        aria-haspopup="listbox" aria-expanded={open} aria-label={ariaLabel}
+        onClick={() => (open ? closeMenu() : openMenu())} onKeyDown={onTriggerKey}>
+        {selected?.icon && <span className="dropdown-icon" aria-hidden="true">{selected.icon}</span>}
+        <span className="dropdown-label">{selected?.label}</span>
+        <span className={`dropdown-chevron${open ? ' open' : ''}`} aria-hidden="true">▾</span>
+      </button>
+      {open && pos && createPortal(
+        <div ref={menuRef} className="dropdown-menu" role="listbox" aria-label={ariaLabel}
+          style={{ top: pos.top, left: pos.left, width: pos.width }}
+          onKeyDown={onMenuKey}>
+          {options.map((o, i) => (
+            <button type="button" key={o.value} data-idx={i} role="option"
+              aria-selected={i === selectedIdx} tabIndex={i === active ? 0 : -1}
+              className={`dropdown-option${i === selectedIdx ? ' selected' : ''}${i === active ? ' active' : ''}`}
+              onMouseEnter={() => setActive(i)} onClick={() => choose(i)}>
+              {o.icon && <span className="dropdown-icon" aria-hidden="true">{o.icon}</span>}
+              <span className="dropdown-label">{o.label}</span>
+              <span className="dropdown-check" aria-hidden="true">{i === selectedIdx ? '✓' : ''}</span>
+            </button>
+          ))}
+        </div>, document.body)}
+    </span>
+  );
+}
 /* Theme: כהה ענברי (dark amber), chosen by Eyal 2026-12-28. Permanent, no picker. */
 async function compressToBase64(file: File): Promise<{ base64: string; contentType: string }> {
   const bmp = await createImageBitmap(file);
@@ -181,20 +281,24 @@ function App() {
           </div>
           <div className="chips" role="group" aria-label="קטגוריות">
             <button className={!filters.category ? 'chip active' : 'chip'}
-              onClick={() => setFilters({ ...filters, category: '' })}>הכל</button>
+              onClick={() => setFilters({ ...filters, category: '' })}>
+              <span className="chip-icon" aria-hidden="true">{catIcon('הכל')}</span>הכל</button>
             {CATEGORIES.map((c) => (
               <button key={c} className={filters.category === c ? 'chip active' : 'chip'}
                 style={{ ['--chip' as any]: catColor(c) }}
-                onClick={() => setFilters({ ...filters, category: filters.category === c ? '' : c })}>{c}</button>
+                onClick={() => setFilters({ ...filters, category: filters.category === c ? '' : c })}>
+                <span className="chip-icon" aria-hidden="true">{catIcon(c)}</span>{c}</button>
             ))}
           </div>
           <div className="filters">
-            <select value={filters.addedBy} onChange={(e) => setFilters({ ...filters, addedBy: e.target.value })}>
-              <option value="">הוסיף: כולם</option>{membersPublic.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>
-            <select value={filters.maxTime} onChange={(e) => setFilters({ ...filters, maxTime: e.target.value })}>
-              <option value="">זמן הכנה: הכל</option><option value="15">עד 15 דק׳</option><option value="30">עד 30 דק׳</option><option value="60">עד שעה</option>
-            </select>
+            <Dropdown className="filter-dropdown" ariaLabel="סינון לפי מי שהוסיף" value={filters.addedBy}
+              onChange={(v) => setFilters({ ...filters, addedBy: v })}
+              options={[{ value: '', label: 'הוסיף: כולם' },
+                ...membersPublic.map((m) => ({ value: m.id, label: m.name }))]} />
+            <Dropdown className="filter-dropdown" ariaLabel="סינון לפי זמן הכנה" value={filters.maxTime}
+              onChange={(v) => setFilters({ ...filters, maxTime: v })}
+              options={[{ value: '', label: 'זמן הכנה: הכל' }, { value: '15', label: 'עד 15 דק׳' },
+                { value: '30', label: 'עד 30 דק׳' }, { value: '60', label: 'עד שעה' }]} />
             <label><input type="checkbox" checked={filters.glutenFree} onChange={(e) => setFilters({ ...filters, glutenFree: e.target.checked })} /> ללא גלוטן</label>
             <label><input type="checkbox" checked={filters.vegetarian} onChange={(e) => setFilters({ ...filters, vegetarian: e.target.checked })} /> צמחוני</label>
             <label><input type="checkbox" checked={filters.hasFreeze} onChange={(e) => setFilters({ ...filters, hasFreeze: e.target.checked })} /> מתאים להקפאה</label>
@@ -586,8 +690,9 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
       <h1>{initial ? 'עריכת מתכון' : 'מתכון חדש'}</h1>
       <label>שם<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
       <div className="row">
-        <label>קטגוריה<select value={f.category} onChange={(e) => set('category', e.target.value)}>
-          {CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></label>
+        <div className="field"><span className="field-label">קטגוריה</span>
+          <Dropdown ariaLabel="קטגוריה" value={f.category} onChange={(v) => set('category', v)}
+            options={CATEGORIES.map((c) => ({ value: c, label: c, icon: catIcon(c) }))} /></div>
         <label>זמן הכנה (דק׳)<input type="number" value={f.prepMinutes} onChange={(e) => set('prepMinutes', e.target.value)} /></label>
         <label>מנות<input type="number" value={f.servings} onChange={(e) => set('servings', e.target.value)} /></label>
         <label>יחידה<input value={f.servingsUnit} onChange={(e) => set('servingsUnit', e.target.value)} /></label>
@@ -626,9 +731,11 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
       <label>התאמות (שם, תיאור, ואז שורות: מרכיב =&gt; תחליף :: סיבה; הפרדה בין התאמות ב----)
         <textarea rows={5} value={f.adaptationsText} onChange={(e) => set('adaptationsText', e.target.value)}
           placeholder={'ללא גלוטן\nגרסה בטוחה לצליאק\nקמח => קמח ללא גלוטן מסומן :: רק מוצר מסומן ללא גלוטן נחשב בטוח'} /></label>
-      <label>הקפאה<select value={f.freeze.mode} onChange={(e) => setFreeze('mode', e.target.value)}>
-        <option value="planned">מתוכנן להקפאה</option><option value="available">אפשר להקפיא</option><option value="none">לא מתאים</option>
-      </select></label>
+      <div className="field"><span className="field-label">הקפאה</span>
+        <Dropdown ariaLabel="הקפאה" value={f.freeze.mode} onChange={(v) => setFreeze('mode', v)}
+          options={[{ value: 'planned', label: 'מתוכנן להקפאה', icon: '❄️' },
+            { value: 'available', label: 'אפשר להקפיא', icon: '🧊' },
+            { value: 'none', label: 'לא מתאים', icon: '🍽️' }]} /></div>
       {f.freeze.mode !== 'none' ? <>
         <label>איך מקפיאים<textarea value={f.freeze.howToFreeze} onChange={(e) => setFreeze('howToFreeze', e.target.value)} /></label>
         <label>הגשה מהקפאה<textarea value={f.freeze.serveFromFrozen} onChange={(e) => setFreeze('serveFromFrozen', e.target.value)} /></label>
@@ -691,12 +798,14 @@ function FamilyView({ member, setNotice }: any) {
                   <tr>
                     <td><strong>{m.name}</strong>{m.id === member.id && <span className="muted"> (אני)</span>}</td>
                     <td>
-                      <select value={m.role} aria-label={`תפקיד של ${m.name}`} onChange={async (e) => {
-                        try {
-                          await api(`/api/admin/members/${m.id}`, { method: 'PUT', body: JSON.stringify({ role: e.target.value }) });
-                        } catch (err: any) { setNotice(err.message); }
-                        load();
-                      }}><option value="editor">עורך</option><option value="admin">מנהל</option></select>
+                      <Dropdown className="role-dropdown" ariaLabel={`תפקיד של ${m.name}`} value={m.role}
+                        onChange={async (v) => {
+                          try {
+                            await api(`/api/admin/members/${m.id}`, { method: 'PUT', body: JSON.stringify({ role: v }) });
+                          } catch (err: any) { setNotice(err.message); }
+                          load();
+                        }}
+                        options={[{ value: 'editor', label: 'עורך' }, { value: 'admin', label: 'מנהל' }]} />
                     </td>
                     <td>{lastLoginText(m)}</td>
                     <td>{m.deviceCount}</td>
@@ -746,8 +855,9 @@ function FamilyView({ member, setNotice }: any) {
           <h2>הוספת חבר</h2>
           {!newInvite ? <>
             <label>שם<input value={newName} onChange={(e) => setNewName(e.target.value)} autoFocus /></label>
-            <label>תפקיד<select value={newRole} onChange={(e) => setNewRole(e.target.value)}>
-              <option value="editor">עורך</option><option value="admin">מנהל</option></select></label>
+            <div className="field"><span className="field-label">תפקיד</span>
+              <Dropdown ariaLabel="תפקיד" value={newRole} onChange={setNewRole}
+                options={[{ value: 'editor', label: 'עורך' }, { value: 'admin', label: 'מנהל' }]} /></div>
             <div className="row">
               <button className="primary" disabled={!newName.trim()} onClick={async () => {
                 try {
