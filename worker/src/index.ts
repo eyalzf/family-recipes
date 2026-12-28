@@ -1,0 +1,538 @@
+import { Hono } from 'hono';
+import { DIST_ASSETS } from './dist-assets';
+
+type Env = {
+  DB: D1Database;
+  IMAGES: R2Bucket;
+  APP_SECRET: string;
+  IS_DEV_WORKER?: string;
+  OG_MOCK?: string;
+};
+type Member = { id: string; name: string; role: 'editor' | 'admin' };
+type Vars = { member: Member | null; via: 'device' | 'api' | null };
+
+const app = new Hono<{ Bindings: Env; Variables: Vars }>();
+const OG_LIST_ID = 'JAQg0zvmkisJF1bsRf1XT8';
+const MAX_IMAGE_BYTES = 400 * 1024;
+const MAX_IMAGES_PER_RECIPE = 4;
+const MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024 * 1024; // stay under R2 10GB free tier
+
+const now = () => new Date().toISOString();
+const uid = () => crypto.randomUUID();
+function randToken(bytes = 32): string {
+  const b = new Uint8Array(bytes);
+  crypto.getRandomValues(b);
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function sha256(s: string): Promise<string> {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(h)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+async function aesKey(secret: string): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function encrypt(env: Env, plain: string): Promise<string> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(env.APP_SECRET), new TextEncoder().encode(plain));
+  const pack = new Uint8Array(iv.length + ct.byteLength);
+  pack.set(iv); pack.set(new Uint8Array(ct), iv.length);
+  return btoa(String.fromCharCode(...pack));
+}
+async function decrypt(env: Env, enc: string): Promise<string> {
+  const pack = Uint8Array.from(atob(enc), (c) => c.charCodeAt(0));
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: pack.slice(0, 12) }, await aesKey(env.APP_SECRET), pack.slice(12));
+  return new TextDecoder().decode(pt);
+}
+async function setting(env: Env, key: string): Promise<string | null> {
+  const r = await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind(key).first<{ value: string }>();
+  return r?.value ?? null;
+}
+async function setSetting(env: Env, key: string, value: string | null) {
+  if (value === null) await env.DB.prepare('DELETE FROM settings WHERE key=?').bind(key).run();
+  else await env.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key, value).run();
+}
+async function audit(env: Env, recipeId: string | null, memberId: string | null, action: string, summary: string) {
+  await env.DB.prepare('INSERT INTO audit(id,recipe_id,member_id,action,summary,created_at) VALUES(?,?,?,?,?,?)')
+    .bind(uid(), recipeId, memberId, action, summary, now()).run();
+}
+
+// ---- auth middleware: device token or Muse API token, both Bearer ----
+app.use('/api/*', async (c, next) => {
+  c.set('member', null); c.set('via', null);
+  const auth = c.req.header('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (token) {
+    const hash = await sha256(token);
+    const dev = await c.env.DB.prepare(
+      'SELECT m.id,m.name,m.role,d.id AS device_id FROM devices d JOIN members m ON m.id=d.member_id WHERE d.token_hash=?'
+    ).bind(hash).first<any>();
+    if (dev) {
+      c.set('member', { id: dev.id, name: dev.name, role: dev.role }); c.set('via', 'device');
+      await c.env.DB.prepare('UPDATE devices SET last_seen_at=? WHERE id=?').bind(now(), dev.device_id).run();
+    } else {
+      const api = await c.env.DB.prepare(
+        'SELECT m.id,m.name,m.role,t.id AS token_id FROM api_tokens t JOIN members m ON m.id=t.member_id WHERE t.token_hash=? AND t.revoked_at IS NULL'
+      ).bind(hash).first<any>();
+      if (api) {
+        c.set('member', { id: api.id, name: api.name, role: api.role }); c.set('via', 'api');
+        await c.env.DB.prepare('UPDATE api_tokens SET last_used_at=? WHERE id=?').bind(now(), api.token_id).run();
+      }
+    }
+  }
+  await next();
+});
+const requireMember = (c: any) => c.get('member') as Member | null;
+const requireAdmin = (c: any) => { const m = requireMember(c); return m && m.role === 'admin' ? m : null; };
+
+app.get('/api/health', (c) => c.json({ ok: true, dev: c.env.IS_DEV_WORKER === 'true', app: 'family-recipes' }));
+app.get('/api/me', (c) => c.json({ member: requireMember(c), via: c.get('via') }));
+app.put('/api/me', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized' }, 401);
+  const { name } = await c.req.json().catch(() => ({}));
+  if (!name?.trim()) return c.json({ error: 'name_required' }, 400);
+  await c.env.DB.prepare('UPDATE members SET name=? WHERE id=?').bind(name.trim(), m.id).run();
+  return c.json({ member: { ...m, name: name.trim() } });
+});
+
+// ---- invites: single-use, per-device registration ----
+app.post('/api/invite/peek', async (c) => {
+  const { token } = await c.req.json().catch(() => ({}));
+  if (!token) return c.json({ error: 'token_required' }, 400);
+  const inv = await c.env.DB.prepare(
+    'SELECT i.status,m.name,m.role FROM invites i JOIN members m ON m.id=i.member_id WHERE i.token_hash=?'
+  ).bind(await sha256(token)).first<any>();
+  if (!inv || inv.status !== 'pending') return c.json({ error: 'invite_used' }, 410);
+  return c.json({ presetName: inv.name, role: inv.role });
+});
+app.post('/api/invite/consume', async (c) => {
+  const { token, name, deviceLabel } = await c.req.json().catch(() => ({}));
+  if (!token) return c.json({ error: 'token_required' }, 400);
+  const inv = await c.env.DB.prepare('SELECT * FROM invites WHERE token_hash=?').bind(await sha256(token)).first<any>();
+  if (!inv || inv.status !== 'pending') return c.json({ error: 'invite_used' }, 410);
+  // consume atomically: only succeeds if still pending
+  const upd = await c.env.DB.prepare(
+    "UPDATE invites SET status='consumed', consumed_at=?, token_enc='' WHERE id=? AND status='pending'"
+  ).bind(now(), inv.id).run();
+  if (!upd.meta.changes) return c.json({ error: 'invite_used' }, 410);
+  if (name?.trim()) await c.env.DB.prepare('UPDATE members SET name=? WHERE id=?').bind(name.trim(), inv.member_id).run();
+  const deviceToken = randToken();
+  await c.env.DB.prepare('INSERT INTO devices(id,member_id,token_hash,label,created_at,last_seen_at) VALUES(?,?,?,?,?,?)')
+    .bind(uid(), inv.member_id, await sha256(deviceToken), deviceLabel || null, now(), now()).run();
+  const m = await c.env.DB.prepare('SELECT id,name,role FROM members WHERE id=?').bind(inv.member_id).first<Member>();
+  await audit(c.env, null, inv.member_id, 'device_enrolled', `${m?.name} חיבר/ה מכשיר חדש`);
+  return c.json({ deviceToken, member: m });
+});
+
+// ---- recipes ----
+type RecipeData = any;
+function recipeRow(r: any, memberNames: Record<string, string>) {
+  const data = JSON.parse(r.data);
+  return { id: r.id, ...data, addedBy: r.added_by, addedByName: r.added_by ? memberNames[r.added_by] || null : null,
+    demo: !!r.demo, createdAt: r.created_at, updatedAt: r.updated_at };
+}
+async function memberNameMap(env: Env) {
+  const rows = (await env.DB.prepare('SELECT id,name FROM members').all<any>()).results;
+  return Object.fromEntries(rows.map((r) => [r.id, r.name]));
+}
+function normalizeRecipe(input: any): RecipeData {
+  const freeze = input.freeze || {};
+  return {
+    title: String(input.title || '').trim(),
+    category: input.category || 'עיקריות',
+    description: input.description || '',
+    prepMinutes: input.prepMinutes != null ? Number(input.prepMinutes) : null,
+    servings: Number(input.servings) || 4,
+    servingsUnit: input.servingsUnit || 'מנות',
+    glutenFree: !!input.glutenFree,
+    vegetarian: !!input.vegetarian,
+    ingredients: Array.isArray(input.ingredients) ? input.ingredients.map((i: any) => ({
+      name: String(i.name || '').trim(), quantity: i.quantity != null && i.quantity !== '' ? Number(i.quantity) : null,
+      unit: i.unit || '', note: i.note || '', glutenFreeRequired: !!i.glutenFreeRequired,
+    })).filter((i: any) => i.name) : [],
+    steps: Array.isArray(input.steps) ? input.steps.map(String).filter(Boolean) : [],
+    scalingGuidance: input.scalingGuidance || '',
+    adaptations: Array.isArray(input.adaptations) ? input.adaptations : [],
+    freeze: {
+      mode: ['planned', 'available', 'none'].includes(freeze.mode) ? freeze.mode : 'none',
+      howToFreeze: freeze.howToFreeze || '', serveFromFrozen: freeze.serveFromFrozen || '',
+      storageDuration: freeze.storageDuration || '', supplies: Array.isArray(freeze.supplies) ? freeze.supplies : [],
+      noneReason: freeze.noneReason || '',
+    },
+    images: Array.isArray(input.images) ? input.images : [],
+    sourceUrl: input.sourceUrl || '',
+  };
+}
+const FIELD_LABELS: Record<string, string> = {
+  title: 'שם', category: 'קטגוריה', description: 'תיאור', prepMinutes: 'זמן הכנה', servings: 'מנות',
+  servingsUnit: 'יחידת מנות', glutenFree: 'ללא גלוטן', vegetarian: 'צמחוני', ingredients: 'מרכיבים',
+  steps: 'שלבי הכנה', scalingGuidance: 'הנחיות שינוי מנות', adaptations: 'התאמות', freeze: 'מצב הקפאה', images: 'תמונות',
+};
+function diffSummary(oldD: any, newD: any): string {
+  const changed: string[] = [];
+  for (const k of Object.keys(FIELD_LABELS)) {
+    if (JSON.stringify(oldD?.[k]) !== JSON.stringify(newD?.[k])) {
+      if (k === 'servings') changed.push(`מנות: ${oldD.servings} ← ${newD.servings}`);
+      else if (k === 'title') changed.push(`שם: ${oldD.title} ← ${newD.title}`);
+      else changed.push(FIELD_LABELS[k]);
+    }
+  }
+  return changed.length ? `שונה: ${changed.join(', ')}` : 'נשמר ללא שינוי';
+}
+async function insertRecipe(env: Env, data: RecipeData, addedBy: string | null, demo = 0): Promise<string> {
+  const id = uid();
+  await env.DB.prepare(`INSERT INTO recipes(id,title,category,gluten_free,vegetarian,prep_minutes,has_freeze,added_by,demo,data,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0,
+    data.prepMinutes, data.freeze.mode !== 'none' ? 1 : 0, addedBy, demo, JSON.stringify(data), now(), now()).run();
+  return id;
+}
+
+app.get('/api/recipes', async (c) => {
+  const q = c.req.query();
+  const where: string[] = []; const binds: any[] = [];
+  if (q.q) { where.push('(title LIKE ? OR data LIKE ?)'); binds.push(`%${q.q}%`, `%${q.q}%`); }
+  if (q.category) { where.push('category=?'); binds.push(q.category); }
+  if (q.glutenFree === '1') where.push('gluten_free=1');
+  if (q.vegetarian === '1') where.push('vegetarian=1');
+  if (q.hasFreeze === '1') where.push('has_freeze=1');
+  if (q.maxTime) { where.push('prep_minutes IS NOT NULL AND prep_minutes<=?'); binds.push(Number(q.maxTime)); }
+  if (q.addedBy) { where.push('added_by=?'); binds.push(q.addedBy); }
+  const sql = `SELECT * FROM recipes ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC LIMIT 500`;
+  const rows = (await c.env.DB.prepare(sql).bind(...binds).all<any>()).results;
+  const names = await memberNameMap(c.env);
+  return c.json({ recipes: rows.map((r) => recipeRow(r, names)) });
+});
+app.get('/api/members/public', async (c) => {
+  const rows = (await c.env.DB.prepare('SELECT id,name FROM members ORDER BY name').all<any>()).results;
+  return c.json({ members: rows });
+});
+app.get('/api/recipes/:id', async (c) => {
+  const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!r) return c.json({ error: 'not_found' }, 404);
+  const names = await memberNameMap(c.env);
+  const history = (await c.env.DB.prepare('SELECT * FROM audit WHERE recipe_id=? ORDER BY created_at DESC LIMIT 100')
+    .bind(r.id).all<any>()).results.map((a) => ({ id: a.id, action: a.action, summary: a.summary,
+      memberName: a.member_id ? names[a.member_id] || null : null, createdAt: a.created_at }));
+  return c.json({ recipe: recipeRow(r, names), history });
+});
+app.post('/api/recipes', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'עריכה דורשת מכשיר רשום' }, 401);
+  const data = normalizeRecipe(await c.req.json().catch(() => ({})));
+  if (!data.title) return c.json({ error: 'title_required' }, 400);
+  const id = await insertRecipe(c.env, data, m.id);
+  await audit(c.env, id, m.id, 'created', `נוצר מתכון: ${data.title}${c.get('via') === 'api' ? ' (דרך Muse)' : ''}`);
+  return c.json({ id }, 201);
+});
+app.put('/api/recipes/:id', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'עריכה דורשת מכשיר רשום' }, 401);
+  const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!r) return c.json({ error: 'not_found' }, 404);
+  const data = normalizeRecipe(await c.req.json().catch(() => ({})));
+  if (!data.title) return c.json({ error: 'title_required' }, 400);
+  data.images = data.images.length ? data.images : JSON.parse(r.data).images || [];
+  await c.env.DB.prepare(`UPDATE recipes SET title=?,category=?,gluten_free=?,vegetarian=?,prep_minutes=?,has_freeze=?,data=?,updated_at=? WHERE id=?`)
+    .bind(data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0, data.prepMinutes,
+      data.freeze.mode !== 'none' ? 1 : 0, JSON.stringify(data), now(), r.id).run();
+  await audit(c.env, r.id, m.id, 'updated', diffSummary(JSON.parse(r.data), data) + (c.get('via') === 'api' ? ' (דרך Muse)' : ''));
+  return c.json({ ok: true });
+});
+app.delete('/api/recipes/:id', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized' }, 401);
+  const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!r) return c.json({ error: 'not_found' }, 404);
+  if (m.role !== 'admin' && r.added_by !== m.id) return c.json({ error: 'forbidden' }, 403);
+  await c.env.DB.prepare('DELETE FROM recipes WHERE id=?').bind(r.id).run();
+  await audit(c.env, r.id, m.id, 'deleted', `נמחק מתכון: ${r.title}`);
+  return c.json({ ok: true });
+});
+
+// ---- images (R2, hard caps to stay in free tier) ----
+app.post('/api/recipes/:id/images', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized' }, 401);
+  const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?').bind(c.req.param('id')).first<any>();
+  if (!r) return c.json({ error: 'not_found' }, 404);
+  const data = JSON.parse(r.data);
+  if ((data.images || []).length >= MAX_IMAGES_PER_RECIPE) return c.json({ error: 'too_many_images', message: `עד ${MAX_IMAGES_PER_RECIPE} תמונות למתכון` }, 400);
+  const { base64, contentType } = await c.req.json().catch(() => ({}));
+  if (!base64) return c.json({ error: 'image_required' }, 400);
+  const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+  if (bytes.byteLength > MAX_IMAGE_BYTES) return c.json({ error: 'image_too_large', message: 'התמונה גדולה מדי אחרי דחיסה' }, 400);
+  const total = await c.env.DB.prepare('SELECT COALESCE(SUM(size_bytes),0) AS s FROM images').first<any>();
+  if ((total?.s || 0) + bytes.byteLength > MAX_TOTAL_IMAGE_BYTES) return c.json({ error: 'storage_cap', message: 'הגענו לתקרת האחסון החינמית' }, 400);
+  const key = `${r.id}/${uid()}.jpg`;
+  await c.env.IMAGES.put(key, bytes, { httpMetadata: { contentType: contentType || 'image/jpeg' } });
+  await c.env.DB.prepare('INSERT INTO images(key,recipe_id,size_bytes,created_at) VALUES(?,?,?,?)').bind(key, r.id, bytes.byteLength, now()).run();
+  data.images = [...(data.images || []), key];
+  await c.env.DB.prepare('UPDATE recipes SET data=?,updated_at=? WHERE id=?').bind(JSON.stringify(data), now(), r.id).run();
+  await audit(c.env, r.id, m.id, 'updated', 'שונה: תמונות');
+  return c.json({ key });
+});
+app.get('/api/images/:recipeId/:file', async (c) => {
+  const obj = await c.env.IMAGES.get(`${c.req.param('recipeId')}/${c.req.param('file')}`);
+  if (!obj) return c.text('not found', 404);
+  return new Response(obj.body, { headers: { 'Content-Type': obj.httpMetadata?.contentType || 'image/jpeg', 'Cache-Control': 'public, max-age=86400' } });
+});
+
+// ---- OurGroceries: OAuth (admin connects once) + MCP send ----
+async function ogAccessToken(env: Env): Promise<string | null> {
+  const enc = await setting(env, 'og_tokens_enc');
+  if (!enc) return null;
+  try {
+    const t = JSON.parse(await decrypt(env, enc));
+    if (t.access_token && t.expires_at && Date.now() < t.expires_at - 60000) return t.access_token;
+    if (!t.refresh_token) return null;
+    const clientId = await setting(env, 'og_client_id');
+    const resp = await fetch('https://www.ourgroceries.com/oauth2/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: clientId || '' }),
+    });
+    if (!resp.ok) return null;
+    const nt: any = await resp.json();
+    const merged = { access_token: nt.access_token, refresh_token: nt.refresh_token || t.refresh_token,
+      expires_at: Date.now() + (nt.expires_in || 3600) * 1000 };
+    await setSetting(env, 'og_tokens_enc', await encrypt(env, JSON.stringify(merged)));
+    return merged.access_token;
+  } catch { return null; }
+}
+async function mcpCall(env: Env, accessToken: string, name: string, args: any): Promise<any> {
+  let session: string | null = null; let protocol = '2025-11-25'; let seq = 0;
+  async function send(method: string, params: any, notification = false): Promise<any> {
+    seq += 1;
+    const body: any = { jsonrpc: '2.0', method, params };
+    if (!notification) body.id = seq;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': protocol,
+      Authorization: `Bearer ${accessToken}` };
+    if (session) headers['Mcp-Session-Id'] = session;
+    const resp = await fetch('https://www.ourgroceries.com/mcp', { method: 'POST', headers, body: JSON.stringify(body), redirect: 'manual' });
+    session = resp.headers.get('Mcp-Session-Id') || session;
+    if (notification) { await resp.text().catch(() => ''); return null; }
+    const text = await resp.text();
+    if (!resp.ok) throw new Error(`mcp_http_${resp.status}`);
+    const parse = (s: string) => { const j = JSON.parse(s); if (j.error) throw new Error('mcp_error'); return j.result; };
+    if ((resp.headers.get('content-type') || '').includes('text/event-stream')) {
+      for (const line of text.split('\n')) if (line.startsWith('data:')) { const r = parse(line.slice(5).trim()); if (r) return r; }
+      throw new Error('mcp_no_result');
+    }
+    return parse(text);
+  }
+  const init = await send('initialize', { protocolVersion: protocol, capabilities: {}, clientInfo: { name: 'family-recipes', version: '1' } });
+  if (init?.protocolVersion) protocol = init.protocolVersion;
+  await send('notifications/initialized', {}, true);
+  return send('tools/call', { name, arguments: args });
+}
+function extractItems(result: any): any[] {
+  const text = result?.content?.find((x: any) => x.type === 'text')?.text;
+  if (text) { try { const j = JSON.parse(text); return j.items || j.list?.items || []; } catch { /* ignore */ } }
+  return result?.structuredContent?.items || [];
+}
+
+app.post('/api/recipes/:id/shopping', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'שליחה לרשימת הקניות דורשת מכשיר רשום' }, 401);
+  const { items } = await c.req.json().catch(() => ({}));
+  const clean = (Array.isArray(items) ? items : []).filter((i: any) => i?.name?.trim())
+    .map((i: any) => ({ name: String(i.name).trim(), note: String(i.note || '').trim() }));
+  if (!clean.length) return c.json({ error: 'no_items' }, 400);
+  const payload = { listId: OG_LIST_ID, items: clean };
+  const log = async (status: string, detail: string) => c.env.DB.prepare(
+    'INSERT INTO shopping_sends(id,recipe_id,member_id,payload,status,detail,created_at) VALUES(?,?,?,?,?,?,?)')
+    .bind(uid(), c.req.param('id'), m.id, JSON.stringify(payload), status, detail, now()).run();
+  const token = await ogAccessToken(c.env);
+  if (!token) {
+    if (c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1') {
+      await log('mock_sent', 'dev mock: OurGroceries not connected yet');
+      return c.json({ ok: true, mocked: true, payload, message: 'מצב פיתוח: השליחה סומלצה, OurGroceries עדיין לא מחובר' });
+    }
+    await log('not_connected', 'OurGroceries not connected');
+    return c.json({ ok: false, error: 'og_not_connected', payload,
+      message: 'OurGroceries עדיין לא מחובר. אפשר להעתיק את הרשימה ולבקש מהמנהל לחבר.' }, 409);
+  }
+  try {
+    let existing: any[] = [];
+    try { existing = extractItems(await mcpCall(c.env, token, 'get_list_items', { list_id: OG_LIST_ID, active_only: true })); } catch { /* dedupe best-effort */ }
+    const have = new Set(existing.map((i: any) => `${(i.name || '').trim()}|${(i.note || '').trim()}`));
+    const toAdd = clean.filter((i) => !have.has(`${i.name}|${i.note}`));
+    if (toAdd.length) {
+      await mcpCall(c.env, token, 'edit_items', { operations: toAdd.map((i) => ({
+        action: 'add', list_id: OG_LIST_ID, name: i.name, ...(i.note ? { note: i.note } : {}) })) });
+    }
+    await log('sent', `added=${toAdd.length} skipped_duplicates=${clean.length - toAdd.length}`);
+    return c.json({ ok: true, added: toAdd.length, skippedDuplicates: clean.length - toAdd.length, payload });
+  } catch (e: any) {
+    await log('failed', String(e?.message || e));
+    return c.json({ ok: false, error: 'og_send_failed', payload,
+      message: 'השליחה ל-OurGroceries נכשלה. אפשר להעתיק את הרשימה ולנסות שוב.' }, 502);
+  }
+});
+
+// ---- admin ----
+app.get('/api/admin/members', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const members = (await c.env.DB.prepare('SELECT * FROM members ORDER BY created_at').all<any>()).results;
+  const devices = (await c.env.DB.prepare('SELECT id,member_id,label,created_at,last_seen_at FROM devices').all<any>()).results;
+  const invites = (await c.env.DB.prepare("SELECT * FROM invites WHERE status='pending'").all<any>()).results;
+  const tokens = (await c.env.DB.prepare('SELECT id,member_id,label,created_at,last_used_at,revoked_at FROM api_tokens').all<any>()).results;
+  const origin = new URL(c.req.url).origin;
+  const out = [];
+  for (const m of members) {
+    const inv = invites.find((i) => i.member_id === m.id);
+    let inviteLink: string | null = null;
+    if (inv?.token_enc) { try { inviteLink = `${origin}/?invite=${await decrypt(c.env, inv.token_enc)}`; } catch { /* ignore */ } }
+    out.push({ id: m.id, name: m.name, role: m.role, createdAt: m.created_at,
+      devices: devices.filter((d) => d.member_id === m.id), inviteLink,
+      apiTokens: tokens.filter((t) => t.member_id === m.id && !t.revoked_at) });
+  }
+  return c.json({ members: out });
+});
+async function createInvite(env: Env, memberId: string, origin: string): Promise<string> {
+  await env.DB.prepare("UPDATE invites SET status='revoked', token_enc='' WHERE member_id=? AND status='pending'").bind(memberId).run();
+  const token = randToken();
+  await env.DB.prepare('INSERT INTO invites(id,member_id,token_hash,token_enc,status,created_at) VALUES(?,?,?,?,?,?)')
+    .bind(uid(), memberId, await sha256(token), await encrypt(env, token), 'pending', now()).run();
+  return `${origin}/?invite=${token}`;
+}
+app.post('/api/admin/members', async (c) => {
+  const admin = requireAdmin(c); if (!admin) return c.json({ error: 'forbidden' }, 403);
+  const { name, role } = await c.req.json().catch(() => ({}));
+  if (!name?.trim()) return c.json({ error: 'name_required' }, 400);
+  const id = uid();
+  await c.env.DB.prepare('INSERT INTO members(id,name,role,created_at) VALUES(?,?,?,?)')
+    .bind(id, name.trim(), role === 'admin' ? 'admin' : 'editor', now()).run();
+  const inviteLink = await createInvite(c.env, id, new URL(c.req.url).origin);
+  await audit(c.env, null, admin.id, 'member_created', `נוסף חבר: ${name.trim()}`);
+  return c.json({ id, inviteLink }, 201);
+});
+app.put('/api/admin/members/:id', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const { name, role } = await c.req.json().catch(() => ({}));
+  if (name?.trim()) await c.env.DB.prepare('UPDATE members SET name=? WHERE id=?').bind(name.trim(), c.req.param('id')).run();
+  if (role === 'admin' || role === 'editor') await c.env.DB.prepare('UPDATE members SET role=? WHERE id=?').bind(role, c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/api/admin/members/:id/invite', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const inviteLink = await createInvite(c.env, c.req.param('id'), new URL(c.req.url).origin);
+  return c.json({ inviteLink });
+});
+app.delete('/api/admin/devices/:id', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  await c.env.DB.prepare('DELETE FROM devices WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/api/admin/members/:id/api-token', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const { label } = await c.req.json().catch(() => ({}));
+  const token = 'fr_' + randToken();
+  const id = uid();
+  await c.env.DB.prepare('INSERT INTO api_tokens(id,member_id,label,token_hash,created_at) VALUES(?,?,?,?,?)')
+    .bind(id, c.req.param('id'), label || 'Muse', await sha256(token), now()).run();
+  return c.json({ id, token, note: 'הטוקן מוצג פעם אחת בלבד' }, 201);
+});
+app.delete('/api/admin/api-tokens/:id', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  await c.env.DB.prepare('UPDATE api_tokens SET revoked_at=? WHERE id=?').bind(now(), c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.get('/api/admin/activity', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const names = await memberNameMap(c.env);
+  const rows = (await c.env.DB.prepare('SELECT * FROM audit ORDER BY created_at DESC LIMIT 200').all<any>()).results;
+  return c.json({ activity: rows.map((a) => ({ id: a.id, recipeId: a.recipe_id, action: a.action, summary: a.summary,
+    memberName: a.member_id ? names[a.member_id] || null : null, createdAt: a.created_at })) });
+});
+app.get('/api/admin/storage', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const t = await c.env.DB.prepare('SELECT COALESCE(SUM(size_bytes),0) AS s, COUNT(*) AS n FROM images').first<any>();
+  return c.json({ imageBytes: t?.s || 0, imageCount: t?.n || 0, capBytes: MAX_TOTAL_IMAGE_BYTES,
+    maxImageBytes: MAX_IMAGE_BYTES, maxImagesPerRecipe: MAX_IMAGES_PER_RECIPE });
+});
+app.get('/api/admin/export', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const names = await memberNameMap(c.env);
+  const recipes = (await c.env.DB.prepare('SELECT * FROM recipes ORDER BY created_at').all<any>()).results.map((r) => recipeRow(r, names));
+  const members = (await c.env.DB.prepare('SELECT id,name,role,created_at FROM members').all<any>()).results;
+  return new Response(JSON.stringify({ exportedAt: now(), members, recipes }, null, 2),
+    { headers: { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="family-recipes-export.json"' } });
+});
+
+// ---- OurGroceries OAuth connect (admin, once) ----
+app.get('/api/admin/og/status', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const connected = !!(await setting(c.env, 'og_tokens_enc'));
+  return c.json({ connected, mockInDev: c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1', listId: OG_LIST_ID });
+});
+app.post('/api/admin/og/start', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  const origin = new URL(c.req.url).origin;
+  const redirectUri = `${origin}/api/og/callback`;
+  let clientId = await setting(c.env, 'og_client_id');
+  if (!clientId) {
+    const reg = await fetch('https://www.ourgroceries.com/oauth2/register', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Family Recipes', redirect_uris: [redirectUri],
+        grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+        token_endpoint_auth_method: 'none' }),
+    });
+    if (!reg.ok) return c.json({ error: 'og_register_failed', status: reg.status }, 502);
+    const j: any = await reg.json();
+    clientId = j.client_id;
+    if (!clientId) return c.json({ error: 'og_register_no_client' }, 502);
+    await setSetting(c.env, 'og_client_id', clientId);
+  }
+  const state = randToken(16);
+  const verifier = randToken(48);
+  const challengeBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = btoa(String.fromCharCode(...new Uint8Array(challengeBytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  await setSetting(c.env, 'og_oauth_pending_enc', await encrypt(c.env, JSON.stringify({ state, verifier, redirectUri })));
+  const url = 'https://www.ourgroceries.com/oauth2?' + new URLSearchParams({
+    response_type: 'code', client_id: clientId, redirect_uri: redirectUri, state,
+    code_challenge: challenge, code_challenge_method: 'S256', resource: 'https://www.ourgroceries.com',
+  }).toString();
+  return c.json({ url });
+});
+app.get('/api/og/callback', async (c) => {
+  const code = c.req.query('code'); const state = c.req.query('state');
+  const fail = (msg: string) => c.html(`<!doctype html><html lang="he" dir="rtl"><body style="font-family:sans-serif;padding:2rem"><h2>חיבור OurGroceries נכשל</h2><p>${msg}</p><p><a href="/">חזרה לאפליקציה</a></p></body></html>`, 400);
+  const pendingEnc = await setting(c.env, 'og_oauth_pending_enc');
+  if (!code || !pendingEnc) return fail('חסר קוד אישור. נסו שוב ממסך המשפחה.');
+  let pending: any;
+  try { pending = JSON.parse(await decrypt(c.env, pendingEnc)); } catch { return fail('מצב החיבור פג. נסו שוב.'); }
+  if (pending.state !== state) return fail('בדיקת האבטחה נכשלה. נסו שוב.');
+  const clientId = await setting(c.env, 'og_client_id');
+  const resp = await fetch('https://www.ourgroceries.com/oauth2/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: pending.redirectUri,
+      client_id: clientId || '', code_verifier: pending.verifier }),
+  });
+  if (!resp.ok) return fail(`שרת OurGroceries החזיר שגיאה ${resp.status}.`);
+  const t: any = await resp.json();
+  if (!t.access_token) return fail('לא התקבל טוקן גישה.');
+  await setSetting(c.env, 'og_tokens_enc', await encrypt(c.env, JSON.stringify({
+    access_token: t.access_token, refresh_token: t.refresh_token || null,
+    expires_at: Date.now() + (t.expires_in || 3600) * 1000 })));
+  await setSetting(c.env, 'og_oauth_pending_enc', null);
+  return c.html('<!doctype html><html lang="he" dir="rtl"><body style="font-family:sans-serif;padding:2rem"><h2>OurGroceries מחובר</h2><p>אפשר לחזור לאפליקציה ולשלוח מרכיבים לרשימת הקניות.</p><p><a href="/">חזרה לאפליקציה</a></p></body></html>');
+});
+app.post('/api/admin/og/disconnect', async (c) => {
+  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
+  await setSetting(c.env, 'og_tokens_enc', null);
+  return c.json({ ok: true });
+});
+
+// ---- static frontend (embedded at build time) ----
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+  '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+app.get('*', (c) => {
+  const path = new URL(c.req.url).pathname;
+  const asset = DIST_ASSETS[path] || DIST_ASSETS['/index.html'];
+  if (!asset) return c.text('not found', 404);
+  const ext = path.slice(path.lastIndexOf('.'));
+  const headers = { 'Content-Type': MIME[ext] || 'text/html; charset=utf-8', 'Cache-Control': path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache' };
+  if (asset.encoding === 'base64') {
+    return new Response(Uint8Array.from(atob(asset.body), (ch) => ch.charCodeAt(0)), { headers });
+  }
+  return new Response(asset.body, { headers });
+});
+
+export default app;

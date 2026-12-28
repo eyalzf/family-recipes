@@ -1,0 +1,25 @@
+# Family Recipes — Cloudflare Worker configuration (dev).
+# Deployments go through the Cloudflare API (see README.md), not wrangler,
+# because the API token in use cannot be handed to wrangler. This file
+# documents the bindings the dev Worker expects.
+
+name = "family-recipes-dev"
+main = "worker/bundle.js"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "family-recipes-dev"
+database_id = "35f6331b-e767-41a5-abe5-6bb00bc57029"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "family-recipes-dev"
+
+[vars]
+IS_DEV_WORKER = "true"
+OG_MOCK = "1"
+
+# Secrets (set via API, never committed):
+#   APP_SECRET — AES-GCM key material for encrypting pending invite tokens
+#   and OurGroceries OAuth tokens at rest in D1.

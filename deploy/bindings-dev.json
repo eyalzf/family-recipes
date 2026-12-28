@@ -1,0 +1,1 @@
+[{"database_id":"35f6331b-e767-41a5-abe5-6bb00bc57029","name":"DB","type":"d1"},{"bucket_name":"family-recipes-dev","name":"IMAGES","type":"r2_bucket"},{"name":"IS_DEV_WORKER","text":"true","type":"plain_text"},{"name":"OG_MOCK","text":"1","type":"plain_text"}]
