@@ -1,0 +1,1 @@
+[{"database_id": "f3a60539-9286-4a69-beeb-4ba7359bae4f", "name": "DB", "type": "d1"}, {"bucket_name": "family-recipes", "name": "IMAGES", "type": "r2_bucket"}, {"name": "IS_DEV_WORKER", "text": "false", "type": "plain_text"}]

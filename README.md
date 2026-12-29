@@ -4,8 +4,11 @@ Shared family recipe book, Hebrew RTL. Cloudflare Workers + D1 + R2,
 React + Vite + Hono, same pattern as Show Recommender. Free tiers only,
 `workers.dev` PWA, no custom domain, no Workers AI.
 
-- **Dev:** https://family-recipes-dev.eyalzf.workers.dev (mock OurGroceries send until connected)
-- **Production:** not deployed yet; promotion only after Eyal reviews dev.
+- **Dev:** https://family-recipes-dev.eyalzf.workers.dev (demo recipes;
+  OurGroceries connected for real sends since 2026-12-29)
+- **Production:** https://family-recipes.eyalzf.workers.dev (promoted
+  2026-12-29 after Eyal's review; fresh D1/R2, admin אייל only, no demo
+  recipes; OurGroceries connects separately in prod)
 
 ## Access model
 
@@ -201,3 +204,18 @@ R2 bucket `family-recipes-dev`, secret `APP_SECRET` (set via
 `scripts/set-secret.py`, value never committed). Migrations in
 `worker/migrations/`, applied via the D1 API. Demo seed recipes are marked
 `demo` and deletable in the app.
+
+## Deploy (prod)
+
+Same build, prod bindings (`IS_DEV_WORKER=false`, no `OG_MOCK`):
+
+```sh
+npm run build
+python3 ~/workspace/show-recommender-tools/deploy_worker.py \
+  family-recipes worker/bundle.js deploy/bindings-prod.json
+```
+
+Resources (prod): Worker `family-recipes`, D1 `family-recipes`
+(`f3a60539-9286-4a69-beeb-4ba7359bae4f`), R2 bucket `family-recipes`,
+secret `APP_SECRET` (separate from dev, never committed). Dev and prod
+share no data, members, invites, tokens, or OurGroceries connection.
