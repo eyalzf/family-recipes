@@ -182,7 +182,6 @@ function App() {
   const [notice, setNotice] = useState('');
   const [inviteState, setInviteState] = useState<any>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
-  const [focusTokens, setFocusTokens] = useState(false);
   const [updateReady, setUpdateReady] = useState<ServiceWorker | null>(null);
   const [filters, setFilters] = useState({ q: '', category: '', glutenFree: false, vegetarian: false, hasFreeze: false, maxTime: '', addedBy: '' });
   const [heroRecipes, setHeroRecipes] = useState<Recipe[]>([]);
@@ -288,10 +287,9 @@ function App() {
         <nav>
           <button onClick={goList}>מתכונים</button>
           {member && <button onClick={() => { setCurrent(null); setView('edit'); }}>+ מתכון</button>}
-          {member && <button onClick={() => { setFocusTokens(true); setView('profile'); }}>טוקן ל-Muse</button>}
           {member?.role === 'admin' && <button onClick={() => setView('family')}>משפחה</button>}
           {member
-            ? <button onClick={() => { setFocusTokens(false); setView('profile'); }}>{member.name}</button>
+            ? <button aria-label={`הפרופיל שלי (${member.name})`} title="הפרופיל שלי" onClick={() => setView('profile')}>👤 פרופיל</button>
             : <><span className="anon">צפייה אנונימית</span>
                 <button className="primary enter-code" onClick={() => setPairingOpen(true)}>הזנת קוד</button></>}
         </nav>
@@ -399,7 +397,7 @@ function App() {
           onSaved={async (id: string) => { await loadRecipes(); openRecipe(id); }} />
       )}
       {view === 'family' && member?.role === 'admin' && <FamilyView member={member} setNotice={setNotice} />}
-      {view === 'profile' && member && <ProfileView member={member} setMember={setMember} setNotice={setNotice} focusTokens={focusTokens} />}
+      {view === 'profile' && member && <ProfileView member={member} setMember={setMember} setNotice={setNotice} />}
       <footer>צפייה פתוחה לכולם · עריכה ושליחה לרשימת הקניות דורשות מכשיר רשום</footer>
     </div>
   );
@@ -1283,7 +1281,7 @@ function FamilyView({ member, setNotice }: any) {
 /* Muse token self-service: every registered editor/admin generates and
    revokes their own token here. The token lets their Muse add recipes
    as them; it is shown once, stored hashed on the server. */
-function ClaudeTokenPanel({ setNotice, focus }: any) {
+function ClaudeTokenPanel({ setNotice }: any) {
   const [tokens, setTokens] = useState<any[]>([]);
   const [shown, setShown] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1294,9 +1292,6 @@ function ClaudeTokenPanel({ setNotice, focus }: any) {
     catch (e: any) { setErr(e.message); }
   };
   useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (focus) panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [focus]);
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setNotice('הטוקן הועתק'));
   const generate = async () => {
     setBusy(true); setErr('');
@@ -1339,7 +1334,7 @@ function ClaudeTokenPanel({ setNotice, focus }: any) {
   );
 }
 
-function ProfileView({ member, setMember, setNotice, focusTokens }: any) {
+function ProfileView({ member, setMember, setNotice }: any) {
   const [name, setName] = useState(member.name);
   return (
     <main className="form"><h1>הפרופיל שלי</h1>
@@ -1352,7 +1347,7 @@ function ProfileView({ member, setMember, setNotice, focusTokens }: any) {
         <button onClick={() => { localStorage.removeItem('fr_device_token'); location.reload(); }}>ניתוק המכשיר</button>
       </div>
       <p className="muted">הרשאה: {member.role === 'admin' ? 'מנהל' : 'עורך'}</p>
-      <ClaudeTokenPanel setNotice={setNotice} focus={focusTokens} />
+      <ClaudeTokenPanel setNotice={setNotice} />
       <PairingCodePanel setNotice={setNotice} />
     </main>
   );

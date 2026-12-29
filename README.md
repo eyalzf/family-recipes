@@ -116,8 +116,8 @@ account is connected.
 ## Muse API
 
 Scoped per-member API tokens, self-service for every editor/admin: the
-"טוקן ל-Muse" entry in the header/nav opens the profile panel (also on
-the admin family page), where a member generates (shown once, copy
+"טוקן ל-Muse" panel lives in the member's profile ("פרופיל" in
+the nav; also on the admin family page), where a member generates (shown once, copy
 button, warning), lists (created/last used) and revokes their own
 tokens via `GET/POST /api/me/api-tokens` and
 `DELETE /api/me/api-tokens/:id` (device session only; a Muse token

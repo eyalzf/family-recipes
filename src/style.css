@@ -160,7 +160,8 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
     background: var(--nav-bg); backdrop-filter: blur(8px);
     border-top: 1px solid var(--line); box-shadow: var(--nav-shadow);
   }
-  header nav button { border-color: transparent; background: transparent; font-weight: 700; }
+  header nav { gap: 4px; }
+  header nav button { border-color: transparent; background: transparent; font-weight: 700; padding-inline: 10px; }
   .shop-row { grid-template-columns: 24px 1fr; }
   .shop-row input:last-child { grid-column: 2; }
 }
