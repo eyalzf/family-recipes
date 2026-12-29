@@ -799,7 +799,7 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
             <span className="shop-preview" title={previewFor(it)}>{previewFor(it)}</span>
           </span>
           <span className="shop-badge-slot">
-            {it.gf && <span className="gf-badge" title="חייב להיות מסומן במפורש ללא גלוטן">
+            {it.gf && <span className="gf-badge" role="img" aria-label="ללא גלוטן" title="חייב להיות מסומן במפורש ללא גלוטן">
               <span aria-hidden="true">🚫🌾</span>
               <span className="gf-full">ללא גלוטן</span><span className="gf-short">ללג</span></span>}
           </span>

@@ -540,3 +540,23 @@ header nav .enter-code { font-weight: 800; min-height: 44px; padding-inline: 18p
   .chips { padding-block: 5px; margin-top: 4px; }
   .chips .chip { min-height: 42px; }
 }
+
+/* Mobile shopping dialog (Eyal 2026-12-29): keep ONE line, shrink
+   everything. Compact icon-only GF chip, narrow slots reserved from the
+   initial list (uniform inputs), preview fully visible under the name. */
+@media (max-width: 720px) {
+  .shop-scroll { --shop-remove-w: 32px; }
+  .shop-scroll.has-gf { --shop-badge-w: 48px; }
+  .shop-scroll.has-qty { --shop-qty-w: 76px; }
+  .shop-row { gap: 4px; height: 74px; padding: 5px 0; align-items: start; }
+  .shop-remove { height: 40px; border-radius: 12px; font-size: .95rem; }
+  .shop-name { overflow: hidden; gap: 3px; }
+  .shop-name input { height: 40px; font-size: .95rem; padding: 7px 9px; }
+  .shop-preview { font-size: .76rem; line-height: 1.25; max-width: 100%; }
+  .shop-badge-slot { height: 40px; overflow: hidden; }
+  .gf-badge { height: 28px; padding: 2px 2px; font-size: .72rem; letter-spacing: -3px; gap: 0; overflow: hidden; }
+  .gf-short { display: none; }
+  .shop-qty { height: 40px; grid-template-columns: 46px minmax(0, 1fr); gap: 4px; }
+  .shop-qty input { width: 46px; height: 40px; font-size: .95rem; padding: 7px 2px; }
+  .shop-unit { font-size: .8rem; }
+}
