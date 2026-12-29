@@ -138,6 +138,12 @@ try:
     d1("DELETE FROM audit WHERE member_id=?", [ed_id])
     s, j = http("GET", "/api/admin/og/status", token=device)
     check("og status not connected + mock", s == 200 and j.get("connected") is False and j.get("mockInDev") is True)
+    s, j = http("GET", "/oauth/client.json")
+    check("og CIMD document", s == 200 and j.get("client_id") == BASE + "/oauth/client.json"
+          and j.get("redirect_uris") == [BASE + "/api/og/callback"])
+    s, j = http("POST", "/api/admin/og/start", {}, token=device)
+    check("og start returns auth url", s == 200 and "ourgroceries.com/oauth2?" in j.get("url", "")
+          and "oauth%2Fclient.json" in j.get("url", ""))
     # cleanup recipes (+ their generated image rows/objects metadata)
     for r in [rid, rid2]:
         http("DELETE", f"/api/recipes/{r}", token=device)

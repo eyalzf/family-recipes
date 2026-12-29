@@ -617,6 +617,22 @@ app.get('/api/admin/export', async (c) => {
 });
 
 // ---- OurGroceries OAuth connect (admin, once) ----
+// OurGroceries dynamic registration only accepts allowlisted client names
+// (e.g. Muse, Claude) with their fixed redirect URIs, so this app cannot
+// register itself that way. Its authorization server advertises
+// client_id_metadata_document_supported, so we host a CIMD document and use
+// its URL as client_id.
+app.get('/oauth/client.json', (c) => {
+  const origin = new URL(c.req.url).origin;
+  return c.json({
+    client_id: `${origin}/oauth/client.json`,
+    client_name: 'Family Recipes',
+    redirect_uris: [`${origin}/api/og/callback`],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  });
+});
 app.get('/api/admin/og/status', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
   const connected = !!(await setting(c.env, 'og_tokens_enc'));
@@ -626,20 +642,8 @@ app.post('/api/admin/og/start', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
   const origin = new URL(c.req.url).origin;
   const redirectUri = `${origin}/api/og/callback`;
-  let clientId = await setting(c.env, 'og_client_id');
-  if (!clientId) {
-    const reg = await fetch('https://www.ourgroceries.com/oauth2/register', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_name: 'Family Recipes', redirect_uris: [redirectUri],
-        grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
-        token_endpoint_auth_method: 'none' }),
-    });
-    if (!reg.ok) return c.json({ error: 'og_register_failed', status: reg.status }, 502);
-    const j: any = await reg.json();
-    clientId = j.client_id;
-    if (!clientId) return c.json({ error: 'og_register_no_client' }, 502);
-    await setSetting(c.env, 'og_client_id', clientId);
-  }
+  const clientId = `${origin}/oauth/client.json`;
+  await setSetting(c.env, 'og_client_id', clientId);
   const state = randToken(16);
   const verifier = randToken(48);
   const challengeBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));

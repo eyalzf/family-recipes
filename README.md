@@ -86,8 +86,11 @@ directly from the Worker to the household OurGroceries account, list
 `Shopping List` (`JAQg0zvmkisJF1bsRf1XT8`) only. Hebrew item names; portion
 and `ללג` go in the item note only, never the name. Sends are deduped
 against active list items and logged. The admin connects once in the family
-view (OAuth with dynamic client registration + PKCE against
-`https://www.ourgroceries.com/oauth2`); the refresh token is stored
+view (OAuth + PKCE against `https://www.ourgroceries.com/oauth2`; dynamic
+client registration there only accepts allowlisted client names such as
+Muse/Claude with fixed redirect URIs, so the app instead hosts a Client ID
+Metadata Document at `/oauth/client.json` and uses that URL as `client_id`,
+which OurGroceries supports); the refresh token is stored
 AES-GCM-encrypted in D1 with the `APP_SECRET` Worker secret. The MCP
 integration is experimental, so on failure the app shows the list to copy
 and prompts to reconnect. In dev, `OG_MOCK=1` simulates sends until the
