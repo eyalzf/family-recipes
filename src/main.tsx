@@ -844,6 +844,9 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
     if (photo) {
       const { base64, contentType } = await compressToBase64(photo);
       body.imageBase64 = base64; body.imageContentType = contentType;
+      // Editing: a newly chosen photo replaces the primary image (the old
+      // one is deleted server-side), it is not appended.
+      if (initial?.id) body.replaceImage = true;
     }
     try {
       if (initial?.id) { await api(`/api/recipes/${initial.id}`, { method: 'PUT', body: JSON.stringify(body) }); onSaved(initial.id); }
@@ -864,7 +867,7 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
       </div>
       <label>תיאור<textarea value={f.description} onChange={(e) => set('description', e.target.value)} /></label>
       <div className="photo-field">
-        <span className="photo-label">תמונת המנה {hasVisual ? '(יש תמונה, אפשר להוסיף עוד)' : '(חובה)'}</span>
+        <span className="photo-label">תמונת המנה {hasVisual ? '(בחירת תמונה חדשה תחליף את הנוכחית)' : '(חובה)'}</span>
         {(photoPreview || initial?.images?.[0]) &&
           <img className="photo-preview" src={photoPreview || `/api/images/${initial.images[0]}`} alt="" />}
         <label className="file-btn">בחירת תמונה

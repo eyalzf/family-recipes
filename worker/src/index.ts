@@ -234,6 +234,31 @@ async function storeImage(env: Env, recipeId: string, bytes: Uint8Array, content
     .bind(key, recipeId, bytes.byteLength, now()).run();
   return key;
 }
+// Delete image objects from R2 and their accounting rows together, so the
+// storage total never counts objects that are gone (or vice versa).
+async function deleteImageKeys(env: Env, keys: string[]): Promise<void> {
+  const unique = [...new Set(keys.filter((k) => typeof k === 'string' && k))];
+  if (!unique.length) return;
+  await env.IMAGES.delete(unique);
+  await env.DB.prepare(`DELETE FROM images WHERE key IN (${unique.map(() => '?').join(',')})`)
+    .bind(...unique).run();
+}
+// Remove every image belonging to a recipe: accounting rows, keys referenced
+// in the recipe data, and any orphaned objects under the recipe's R2 prefix.
+async function deleteRecipeImages(env: Env, recipeId: string, dataImages: unknown): Promise<void> {
+  const keys = new Set<string>();
+  const rows = (await env.DB.prepare('SELECT key FROM images WHERE recipe_id=?').bind(recipeId).all<any>()).results;
+  for (const r of rows) keys.add(r.key);
+  if (Array.isArray(dataImages))
+    for (const k of dataImages) if (typeof k === 'string' && k.startsWith(`${recipeId}/`)) keys.add(k);
+  let cursor: string | undefined;
+  do {
+    const page = await env.IMAGES.list({ prefix: `${recipeId}/`, cursor });
+    for (const obj of page.objects) keys.add(obj.key);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  await deleteImageKeys(env, [...keys]);
+}
 function decodeImageBody(body: any): { bytes: Uint8Array; contentType: string } | null {
   if (!body?.imageBase64 || typeof body.imageBase64 !== 'string') return null;
   const bytes = Uint8Array.from(atob(body.imageBase64), (ch) => ch.charCodeAt(0));
@@ -333,11 +358,17 @@ app.put('/api/recipes/:id', async (c) => {
   if (!data.imageAttribution) data.imageAttribution = old.imageAttribution || null;
   let image: { bytes: Uint8Array; contentType: string } | null = null;
   try { image = decodeImageBody(body); } catch { return c.json({ error: 'image_invalid' }, 400); }
+  // replaceImage: the uploaded photo replaces the primary image; the old
+  // primary's R2 object + row are deleted once the edit is saved.
+  const replacedKey: string | null =
+    image && body.replaceImage === true && data.images.length ? data.images[0] : null;
   if (image) {
-    if (data.images.length >= MAX_IMAGES_PER_RECIPE)
+    if (!replacedKey && data.images.length >= MAX_IMAGES_PER_RECIPE)
       return c.json({ error: 'too_many_images', message: `עד ${MAX_IMAGES_PER_RECIPE} תמונות למתכון` }, 400);
-    try { data.images = [...data.images, await storeImage(c.env, r.id, image.bytes, image.contentType)]; }
-    catch (e: any) { return c.json({ error: e.message || 'image_store_failed' }, e.status || 500); }
+    try {
+      const key = await storeImage(c.env, r.id, image.bytes, image.contentType);
+      data.images = replacedKey ? [key, ...data.images.slice(1)] : [...data.images, key];
+    } catch (e: any) { return c.json({ error: e.message || 'image_store_failed' }, e.status || 500); }
   } else if (!data.images.length) {
     // An edit may not leave a recipe imageless either.
     if (body.generatedVisual !== true) return c.json(IMAGE_REQUIRED, 400);
@@ -349,14 +380,28 @@ app.put('/api/recipes/:id', async (c) => {
   await c.env.DB.prepare(`UPDATE recipes SET title=?,category=?,gluten_free=?,vegetarian=?,prep_minutes=?,has_freeze=?,data=?,updated_at=? WHERE id=?`)
     .bind(data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0, data.prepMinutes,
       data.freeze.mode !== 'none' ? 1 : 0, JSON.stringify(data), now(), r.id).run();
+  // Clean up images this edit dropped or replaced (R2 object + row).
+  const dropped = (old.images || []).filter((k: string) =>
+    typeof k === 'string' && k.startsWith(`${r.id}/`) && !data.images.includes(k));
+  if (dropped.length) {
+    try { await deleteImageKeys(c.env, dropped); }
+    catch (e) { console.error('image cleanup failed', r.id, dropped, e); }
+  }
   await audit(c.env, r.id, m.id, 'updated', diffSummary(JSON.parse(r.data), data) + (c.get('via') === 'api' ? ' (דרך Muse)' : ''));
-  return c.json({ ok: true });
+  return c.json({ ok: true, images: data.images });
 });
 app.delete('/api/recipes/:id', async (c) => {
   const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized' }, 401);
   const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?').bind(c.req.param('id')).first<any>();
   if (!r) return c.json({ error: 'not_found' }, 404);
   if (m.role !== 'admin' && r.added_by !== m.id) return c.json({ error: 'forbidden' }, 403);
+  // Images go with the recipe (R2 objects + accounting rows). Audit history
+  // is kept by design: the deletion itself is recorded below.
+  let dataImages: unknown = [];
+  try { dataImages = JSON.parse(r.data).images; } catch { /* rows + prefix still cleaned */ }
+  try { await deleteRecipeImages(c.env, r.id, dataImages); }
+  catch (e) { console.error('recipe image cleanup failed', r.id, e);
+    return c.json({ error: 'image_cleanup_failed', message: 'מחיקת התמונות נכשלה, המתכון לא נמחק' }, 500); }
   await c.env.DB.prepare('DELETE FROM recipes WHERE id=?').bind(r.id).run();
   await audit(c.env, r.id, m.id, 'deleted', `נמחק מתכון: ${r.title}`);
   return c.json({ ok: true });

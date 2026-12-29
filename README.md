@@ -128,7 +128,12 @@ each writes as that member. Base URL is the app origin. Header:
   When uploading from chat, Muse extracts the recipe, asks about freeze
   mode, and fills these fields.
 - `PUT /api/recipes/:id` — update (audited, field-level summary).
-- `DELETE /api/recipes/:id` — creator or admin.
+  `imageBase64` appends a photo; with `replaceImage: true` it replaces the
+  primary image and the old image's R2 object + row are deleted. Image keys
+  dropped from `images[]` are likewise deleted.
+- `DELETE /api/recipes/:id` — creator or admin. Deletes the recipe's images
+  (R2 objects + accounting rows, including orphans under its prefix); audit
+  history is kept, including the deletion entry.
 - `GET /api/me` — who the token acts as.
 
 Never put real tokens in code, chat, or logs. Connector setup for each

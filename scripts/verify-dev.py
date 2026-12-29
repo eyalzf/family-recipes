@@ -143,6 +143,43 @@ try:
     check("all image URLs load", img_ok)
     check("demo attribution stored", all(r.get("imageAttribution", {}).get("photographer")
           for r in j["recipes"] if r.get("demo")))
+    # Image cleanup: delete removes R2 object + row; replace removes old.
+    import base64 as b64mod
+    def storage():
+        s_, j_ = http("GET", "/api/admin/storage", token=device)
+        return j_["imageBytes"], j_["imageCount"]
+    def img_code(key):
+        return subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                               BASE + "/api/images/" + key],
+                              capture_output=True, text=True).stdout
+    png1 = b"\x89PNG\r\n\x1a\n" + b"A" * 500
+    png2 = b"\x89PNG\r\n\x1a\n" + b"B" * 900
+    bytes0, count0 = storage()
+    s, j = http("POST", "/api/recipes", {**recipe, "title": "מתכון תמונה בדיקה",
+                "imageBase64": b64mod.b64encode(png1).decode(),
+                "imageContentType": "image/png"}, token=device)
+    check("create with photo", s == 201 and len(j.get("images", [])) == 1)
+    img_rid, key1 = j["id"], j["images"][0]
+    check("photo loads + storage grows", img_code(key1) == "200"
+          and storage() == (bytes0 + len(png1), count0 + 1), str(storage()))
+    s, j = http("PUT", f"/api/recipes/{img_rid}", {**recipe, "title": "מתכון תמונה בדיקה",
+                "imageBase64": b64mod.b64encode(png2).decode(),
+                "imageContentType": "image/png", "replaceImage": True}, token=device)
+    key2 = (j.get("images") or [""])[0]
+    check("replace image: new key, old object 404",
+          s == 200 and key2 and key2 != key1 and img_code(key2) == "200"
+          and img_code(key1) == "404", f"{key1} -> {key2}")
+    check("replace image: storage reflects only new image",
+          storage() == (bytes0 + len(png2), count0 + 1), str(storage()))
+    s, j = http("DELETE", f"/api/recipes/{img_rid}", token=device)
+    check("delete recipe: image object 404", s == 200 and img_code(key2) == "404")
+    check("delete recipe: storage back to baseline", storage() == (bytes0, count0),
+          str(storage()))
+    rows = d1("SELECT COUNT(*) AS n FROM images WHERE recipe_id=?", [img_rid])
+    n_rows = rows["result"][0]["results"][0]["n"]
+    rows = d1("SELECT COUNT(*) AS n FROM audit WHERE recipe_id=? AND action='deleted'", [img_rid])
+    check("delete recipe: image rows gone, audit kept",
+          n_rows == 0 and rows["result"][0]["results"][0]["n"] == 1)
     s, j = http("DELETE", f"/api/admin/api-tokens/{token_id}", token=device); check("api token revoke", s == 200)
     s, j = http("POST", "/api/recipes", {**recipe, "title": "y"}, token=api_token)
     check("revoked token rejected", s == 401)
@@ -179,7 +216,6 @@ try:
     check("attribution snapshot after removal",
           j["recipe"].get("addedBy") is None and j["recipe"].get("addedByName") == "עורך בדיקה")
     http("DELETE", f"/api/recipes/{ed_rid}", token=device)
-    d1("DELETE FROM images WHERE recipe_id=?", [ed_rid])
     d1("DELETE FROM audit WHERE member_id=?", [ed_id])
     s, j = http("GET", "/api/admin/og/status", token=device)
     check("og status (connected real, or mock)", s == 200 and j.get("listName") == "Shopping List"
@@ -193,10 +229,9 @@ try:
         s, j = http("POST", "/api/admin/og/start", {}, token=device)
         check("og start returns auth url", s == 200 and "ourgroceries.com/oauth2?" in j.get("url", "")
               and "oauth%2Fclient.json" in j.get("url", ""))
-    # cleanup recipes (+ their generated image rows/objects metadata)
+    # cleanup recipes (delete must remove their images too; checked above)
     for r in [rid, rid2]:
         http("DELETE", f"/api/recipes/{r}", token=device)
-        d1("DELETE FROM images WHERE recipe_id=?", [r])
 finally:
     for sql, p in [
         ("DELETE FROM audit WHERE member_id=?", [member_id]),
