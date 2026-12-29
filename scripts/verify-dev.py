@@ -71,23 +71,42 @@ try:
     s, j = http("GET", f"/api/recipes/{rid}")
     hist = j.get("history", [])
     check("audit history with servings diff", any("מנות" in h["summary"] for h in hist), str([h["summary"] for h in hist]))
-    # shopping mocked send + payload shape (ללג in note only); skipped when
-    # OurGroceries is really connected, to avoid adding test items for real
+    # Shopping: quantity in parenthesis format in the name, note only ללג.
+    # When OG is really connected: read-only matching checks only, no send.
+    shop_items = [{"name": "פירורי לחם", "purchaseQty": 1, "purchaseUnit": "חבילה", "gf": True},
+                  {"name": "מלח", "purchaseQty": None, "purchaseUnit": "", "gf": False},
+                  {"name": "ביצים", "purchaseQty": 2, "purchaseUnit": "יחידות", "gf": False}]
     if og_connected:
         check("shopping send skipped (OG connected for real)", True)
+        s, j = http("POST", f"/api/recipes/{rid}/shopping/match", {"items": shop_items}, token=device)
+        res = j.get("results", [])
+        check("og match read-only: categories from existing OG set",
+              s == 200 and len(j.get("categories", [])) >= 10 and "בשר" in j["categories"],
+              str(j.get("categories"))[:200])
+        check("og match: parenthesis name + ללג note only",
+              len(res) == 3 and res[0]["finalName"] == "פירורי לחם (1 חבילה)"
+              and res[0]["note"] == "ללג" and res[1]["finalName"] == "מלח"
+              and res[1]["note"] == "" and res[2]["finalName"].endswith("(2)"), str(res)[:300])
+        check("og match: uncertain items flagged, certain inherit category",
+              all((r["certain"] and r["category"] in j["categories"]) or not r["certain"]
+                  for r in res), str([(r["name"], r["certain"], r["category"]) for r in res]))
+        s, j = http("POST", "/api/og/items/search", {"q": "חמאה"}, token=device)
+        check("og item search returns existing items only",
+              s == 200 and all(i.get("name") for i in j.get("items", [])), str(j)[:200])
         j = {"payload": {"listId": "JAQg0zvmkisJF1bsRf1XT8", "items": [
-            {"name": "פירורי לחם", "note": "1 חבילה · ללג"}, {"name": "מלח", "note": ""},
-            {"name": "שקיות הקפאה", "note": ""}]}}
+            {"name": "פירורי לחם (1 חבילה)", "note": "ללג"}, {"name": "מלח", "note": ""},
+            {"name": "ביצים (2)", "note": ""}]}}
     else:
-        s, j = http("POST", f"/api/recipes/{rid}/shopping",
-                {"items": [{"name": "פירורי לחם", "note": "1 חבילה · ללג"},
-                           {"name": "מלח", "note": "1 כפית"},
-                    {"name": "שקיות הקפאה", "note": "להקפאה"}]}, token=device)
+        s, j = http("POST", f"/api/recipes/{rid}/shopping/match", {"items": shop_items}, token=device)
+        check("og match mock preview", s == 200 and j.get("mocked") is True
+              and j["results"][0]["finalName"] == "פירורי לחם (1 חבילה)")
+        s, j = http("POST", f"/api/recipes/{rid}/shopping", {"items": shop_items}, token=device)
         check("shopping mock send", s == 200 and j.get("mocked") is True and j["payload"]["listId"] == "JAQg0zvmkisJF1bsRf1XT8")
     check("ללג in note only", all("ללג" not in i["name"] for i in j["payload"]["items"]))
     notes = {i["name"]: i["note"] for i in j["payload"]["items"]}
-    check("numeric purchase portion kept, cooking measures stripped from notes",
-          notes.get("פירורי לחם") == "1 חבילה · ללג" and notes.get("מלח") == "" and notes.get("שקיות הקפאה") == "", str(notes))
+    check("quantity in parenthesis, notes only ללג",
+          notes.get("פירורי לחם (1 חבילה)") == "ללג" and notes.get("מלח") == ""
+          and notes.get("ביצים (2)") == "", str(notes))
     s, j = http("POST", f"/api/recipes/{rid}/shopping", {"items": [{"name": "x", "note": ""}]})
     check("anonymous shopping blocked", s == 401)
     # Muse API token: create, use, revoke
@@ -167,6 +186,7 @@ finally:
     for sql, p in [
         ("DELETE FROM audit WHERE member_id=?", [member_id]),
         ("DELETE FROM shopping_sends WHERE member_id=?", [member_id]),
+        ("DELETE FROM og_matches WHERE created_by=?", [member_id]),
         ("DELETE FROM api_tokens WHERE member_id=?", [member_id]),
         ("DELETE FROM devices WHERE member_id=?", [member_id]),
         ("DELETE FROM invites WHERE member_id=?", [member_id]),

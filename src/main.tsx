@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal } from 'react-dom';
 import './style.css';
+// @ts-ignore plain-JS shared module (also used by the Worker)
+import { normalizeName, ogItemName } from '../shared/og-match.js';
 
 type Member = { id: string; name: string; role: 'editor' | 'admin' };
 type Ingredient = { name: string; quantity: number | null; unit: string; note: string;
@@ -564,12 +566,34 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
   const [items, setItems] = useState(initial);
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
-  /* Note sent to OurGroceries: numeric purchase portion and/or ללג, nothing
-     else. Items with no purchase portion get no portion text at all. */
-  const noteFor = (it: any) => [
-    it.purchaseQty != null && it.purchaseQty > 0 ? `${it.purchaseQty} ${it.purchaseUnit}`.trim() : '',
-    it.gf ? 'ללג' : '',
-  ].filter(Boolean).join(' · ');
+  /* OurGroceries matching (Eyal 2026-12-29): each item previews its final
+     OG name (quantity in parentheses) and category. Uncertain matches open
+     a second dialog to lock the match before anything is sent. */
+  const [matchInfo, setMatchInfo] = useState<Record<string, any>>({});
+  const [categories, setCategories] = useState<string[]>([]);
+  const [matchError, setMatchError] = useState('');
+  const [matching, setMatching] = useState<any[] | null>(null); // uncertain rows
+  const payloadItems = (list: any[]) => list.map((i: any) => ({
+    name: i.name, purchaseQty: i.purchaseQty, purchaseUnit: i.purchaseUnit, gf: i.gf,
+    ...(i.match ? { match: i.match } : {}) }));
+  const refreshMatches = async (list: any[]) => {
+    if (!list.length) return null;
+    try {
+      const j = await api(`/api/recipes/${recipe.id}/shopping/match`, { method: 'POST',
+        body: JSON.stringify({ items: payloadItems(list) }) });
+      setCategories(j.categories || []);
+      setMatchError('');
+      const byUid: Record<string, any> = {};
+      list.forEach((it: any, i: number) => { byUid[it.uid] = j.results[i]; });
+      setMatchInfo(byUid);
+      return j;
+    } catch (e: any) {
+      setMatchError(e.message);
+      onFeedback('err', e.message);
+      return null;
+    }
+  };
+  useEffect(() => { refreshMatches(initial); }, []);
   const patch = (i: number, fields: any) =>
     setItems(items.map((x: any, j: number) => j === i ? { ...x, ...fields } : x));
   const removeItem = (i: number) => setItems(items.filter((_: any, j: number) => j !== i));
@@ -577,28 +601,57 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
      items never resizes the remaining inputs. */
   const anyGf = initial.some((it: any) => it.gf);
   const anyQty = initial.some((it: any) => it.purchaseQty != null);
-  const send = async () => {
+  const doSend = async (list: any[]) => {
     setBusy(true);
     try {
       const j = await api(`/api/recipes/${recipe.id}/shopping`, { method: 'POST',
-        body: JSON.stringify({ items: items
-          .map((i: any) => ({ name: i.name, note: noteFor(i) })) }) });
-      setResult(j);
+        body: JSON.stringify({ items: payloadItems(list) }) });
+      setResult(j); setMatching(null);
       onFeedback('ok', j.mocked ? j.message
         : `נשלחו ${j.added} פריטים לרשימת הקניות${j.skippedDuplicates ? `, ${j.skippedDuplicates} כפילויות דולגו` : ''}`);
     } catch (e: any) {
-      setResult({ ok: false, message: e.message, payload: e.data?.payload });
-      onFeedback('err', e.message);
+      if (e.data?.error === 'needs_matching') {
+        setCategories(e.data.categories || categories);
+        const uncertain = list.map((it: any, i: number) => ({ it, info: e.data.results[i] }))
+          .filter(({ info }: any) => info && !info.certain);
+        setMatching(uncertain);
+      } else {
+        setResult({ ok: false, message: e.message, payload: e.data?.payload });
+        onFeedback('err', e.message);
+      }
     }
     setBusy(false);
+  };
+  const send = async () => {
+    // Re-match with current edits; uncertain items open the lock dialog.
+    setBusy(true);
+    const j = await refreshMatches(items);
+    setBusy(false);
+    if (!j) { setResult({ ok: false, message: matchError || 'לא הצלחנו להגיע ל-OurGroceries. שום דבר לא נשלח.' }); return; }
+    const uncertain = items.map((it: any, i: number) => ({ it, info: j.results[i] }))
+      .filter(({ info }: any) => info && !info.certain);
+    if (uncertain.length) { setMatching(uncertain); return; }
+    doSend(items);
+  };
+  const previewFor = (it: any) => {
+    const info = matchInfo[it.uid];
+    if (matchError) return 'השיוך ל-OurGroceries לא זמין כרגע';
+    if (!info) return 'בודק שיוך ל-OurGroceries…';
+    // Name/qty may have been edited since matching: recompute the final
+    // name from the matched OG base name when still applicable.
+    const base = info.certain && normalizeName(it.name) === normalizeName(info.name)
+      ? info.ogName : it.name;
+    const finalName = ogItemName(base, it.purchaseQty, it.purchaseUnit);
+    if (!info.certain) return `${finalName} · דרוש שיוך`;
+    return `${finalName}${info.category ? ` · ${info.category}` : ''}${info.alreadyActive ? ' · כבר ברשימה' : ''}`;
   };
   return (
     <div className="modal-bg"><div className="modal wide shop-modal" role="dialog" aria-modal="true">
       <div className="shop-head">
         <h2>לרשימת הקניות · {recipe.title} · {servings} {recipe.servingsUnit}{freezeMode ? ' · מצב הקפאה' : ''}</h2>
-        <p className="muted">נשלח ל-OurGroceries, רשימת Shopping List. מוצגות רק כמויות קנייה מספריות;
-          פריטים בלי כמות קנייה רלוונטית מופיעים בלי כמות. סימון ללא גלוטן מופיע רק ליד פריטים רלוונטיים,
-          והערת ללג נכנסת להערת הפריט.</p>
+        <p className="muted">נשלח ל-OurGroceries, רשימת Shopping List. הכמות מופיעה בסוגריים בשם הפריט,
+          כמו ב-OurGroceries, וההערה היא רק ללג לפריטים שחייבים להיות ללא גלוטן.
+          כל פריט משויך לפריט או לקטגוריה קיימים; שיוך לא ודאי ייפתח לאישור לפני השליחה.</p>
       </div>
       <div className={`shop-scroll${anyGf ? ' has-gf' : ''}${anyQty ? ' has-qty' : ''}`}>
       {items.length === 0 &&
@@ -611,7 +664,8 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
           </button>
           <span className="shop-name">
             <input value={it.name} aria-label={`שם הפריט ${it.name}`}
-              onChange={(e) => patch(i, { name: e.target.value })} />
+              onChange={(e) => patch(i, { name: e.target.value, match: undefined })} />
+            <span className="shop-preview" title={previewFor(it)}>{previewFor(it)}</span>
           </span>
           <span className="shop-badge-slot">
             {it.gf && <span className="gf-badge" title="חייב להיות מסומן במפורש ללא גלוטן">
@@ -634,13 +688,104 @@ function ShoppingSheet({ recipe, servings, factor, adaptation, freezeMode, close
       ))}
       </div>
       <div className="shop-footer">
-        {result && <div className={result.ok ? 'ok-box' : 'err-box'}>
-          {result.ok ? (result.mocked ? result.message : `נשלחו ${result.added} פריטים${result.skippedDuplicates ? `, ${result.skippedDuplicates} כפילויות דולגו` : ''}`)
-            : result.message}
+        {(result || matchError) && <div className={result?.ok ? 'ok-box' : 'err-box'}>
+          {result ? (result.ok ? (result.mocked ? result.message : `נשלחו ${result.added} פריטים${result.skippedDuplicates ? `, ${result.skippedDuplicates} כפילויות דולגו` : ''}`)
+            : result.message) : matchError}
         </div>}
         <div className="shop-actions">
           <button className="primary" disabled={busy || items.length === 0} onClick={send}>{busy ? 'שולח…' : 'שליחה ל-OurGroceries'}</button>
           <button onClick={close}>סגירה</button>
+        </div>
+      </div>
+      {matching && <MatchDialog uncertain={matching} categories={categories} busy={busy}
+        close={() => setMatching(null)}
+        onLock={(locks: Record<string, any>) => {
+          const list = items.map((it: any) => locks[it.uid] ? { ...it, match: locks[it.uid] } : it);
+          setItems(list);
+          doSend(list);
+        }} />}
+    </div></div>
+  );
+}
+
+/* Matching dialog: lock each uncertain ingredient to an existing
+   OurGroceries item (searchable, existing items only) or confirm it as a
+   new item in an existing category. Locks persist server-side. */
+function MatchDialog({ uncertain, categories, busy, close, onLock }: any) {
+  const [choices, setChoices] = useState<Record<string, any>>(() => {
+    const init: Record<string, any> = {};
+    for (const { it, info } of uncertain)
+      if (info.suggestedCategory) init[it.uid] = { type: 'new', category: info.suggestedCategory };
+    return init;
+  });
+  const [search, setSearch] = useState<Record<string, string>>({});
+  const [found, setFound] = useState<Record<string, any[]>>({});
+  const timers = useRef<Record<string, any>>({});
+  const doSearch = (uid: string, q: string) => {
+    setSearch({ ...search, [uid]: q });
+    clearTimeout(timers.current[uid]);
+    if (q.trim().length < 2) { setFound({ ...found, [uid]: [] }); return; }
+    timers.current[uid] = setTimeout(async () => {
+      try {
+        const j = await api('/api/og/items/search', { method: 'POST', body: JSON.stringify({ q }) });
+        setFound((f) => ({ ...f, [uid]: j.items || [] }));
+      } catch { setFound((f) => ({ ...f, [uid]: [] })); }
+    }, 300);
+  };
+  const allChosen = uncertain.every(({ it }: any) => choices[it.uid]);
+  const optionRow = (uid: string, value: any, label: string, sub: string) => {
+    const selected = JSON.stringify(choices[uid]) === JSON.stringify(value);
+    return (
+      <button type="button" key={label + sub}
+        className={`match-option${selected ? ' selected' : ''}`}
+        aria-pressed={selected}
+        onClick={() => setChoices({ ...choices, [uid]: value })}>
+        <span className="match-check" aria-hidden="true">{selected ? '✓' : ''}</span>
+        <span className="match-label">{label}</span>
+        {sub && <span className="muted match-sub">{sub}</span>}
+      </button>
+    );
+  };
+  return (
+    <div className="modal-bg match-bg"><div className="modal wide shop-modal" role="dialog" aria-modal="true"
+      aria-label="שיוך פריטים ל-OurGroceries">
+      <div className="shop-head">
+        <h2>שיוך ל-OurGroceries</h2>
+        <p className="muted">הפריטים הבאים לא שויכו בוודאות. בחרו פריט קיים ב-OurGroceries,
+          או אשרו פריט חדש בקטגוריה קיימת. השיוך יישמר לפעמים הבאות.</p>
+      </div>
+      <div className="shop-scroll match-scroll">
+        {uncertain.map(({ it, info }: any) => (
+          <section className="match-item" key={it.uid}>
+            <h3>{it.name}{it.gf ? ' 🚫🌾' : ''}</h3>
+            {info.candidates?.length > 0 && <p className="muted match-hint">פריטים דומים קיימים:</p>}
+            {info.candidates?.map((cand: any) =>
+              optionRow(it.uid, { type: 'existing', ogName: cand.name }, cand.name, cand.category || ''))}
+            <input className="match-search" placeholder="חיפוש פריט קיים ב-OurGroceries…"
+              aria-label={`חיפוש פריט קיים עבור ${it.name}`}
+              value={search[it.uid] || ''} onChange={(e) => doSearch(it.uid, e.target.value)} />
+            {(found[it.uid] || [])
+              .filter((f: any) => !info.candidates?.some((cand: any) => cand.name === f.name))
+              .map((f: any) =>
+                optionRow(it.uid, { type: 'existing', ogName: f.name }, f.name, f.category || ''))}
+            <div className="match-new">
+              {optionRow(it.uid, { type: 'new', category: choices[it.uid]?.type === 'new'
+                  ? choices[it.uid].category : (info.suggestedCategory || categories[0] || '') },
+                `פריט חדש: ${it.name}`, '')}
+              <Dropdown ariaLabel={`קטגוריה עבור ${it.name}`}
+                value={choices[it.uid]?.type === 'new' ? choices[it.uid].category
+                  : (info.suggestedCategory || categories[0] || '')}
+                onChange={(v) => setChoices({ ...choices, [it.uid]: { type: 'new', category: v } })}
+                options={categories.map((cat: string) => ({ value: cat, label: cat }))} />
+            </div>
+          </section>
+        ))}
+      </div>
+      <div className="shop-footer">
+        <div className="shop-actions">
+          <button className="primary" disabled={busy || !allChosen}
+            onClick={() => onLock(choices)}>{busy ? 'שולח…' : 'שמירת השיוך ושליחה'}</button>
+          <button onClick={close}>חזרה</button>
         </div>
       </div>
     </div></div>

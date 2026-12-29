@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import { DIST_ASSETS } from './dist-assets';
+// @ts-ignore plain-JS shared module (also used by the frontend preview)
+import { baseName, normalizeName, matchKey, ogItemName, ogNote, resolveMatch } from '../../shared/og-match.js';
 
 type Env = {
   DB: D1Database;
@@ -438,55 +440,226 @@ async function mcpCall(env: Env, accessToken: string, name: string, args: any): 
   await send('notifications/initialized', {}, true);
   return send('tools/call', { name, arguments: args });
 }
-function extractItems(result: any): any[] {
+function extractJson(result: any): any {
   const text = result?.content?.find((x: any) => x.type === 'text')?.text;
-  if (text) { try { const j = JSON.parse(text); return j.items || j.list?.items || []; } catch { /* ignore */ } }
-  return result?.structuredContent?.items || [];
+  if (text) { try { return JSON.parse(text); } catch { /* ignore */ } }
+  return result?.structuredContent || {};
 }
+function extractItems(result: any): any[] {
+  const j = extractJson(result);
+  return j.items || j.list?.items || [];
+}
+
+// ---- OurGroceries matching (Eyal 2026-12-29) ----
+// Each ingredient matches an existing OG item (Shopping List + master
+// history) or the user locks the match in a dialog: an existing item, or a
+// new item with a category chosen only from existing OG categories (never
+// create a category). Quantity goes in the name in parenthesis format;
+// the note is only ללג. Locked matches persist in og_matches.
+type OgCatalog = { categories: string[]; shopping: any[]; masterId: string | null };
+let ogCache: { at: number; data: OgCatalog } | null = null;
+async function ogCatalog(env: Env, token: string): Promise<OgCatalog> {
+  if (ogCache && Date.now() - ogCache.at < 60_000) return ogCache.data;
+  const lists = extractJson(await mcpCall(env, token, 'get_lists', {})).lists || [];
+  const masterId = lists.find((l: any) => l.type === 'master')?.id || null;
+  const catJson = extractJson(await mcpCall(env, token, 'get_categories', {}));
+  const categories: string[] = (catJson.categories || catJson.names || [])
+    .map((x: any) => (typeof x === 'string' ? x : x?.name)).filter(Boolean);
+  const shopping = extractItems(await mcpCall(env, token, 'get_list_items',
+    { list_id: OG_LIST_ID, active_only: false }));
+  const data = { categories, shopping, masterId };
+  ogCache = { at: Date.now(), data };
+  return data;
+}
+/** Existing items relevant to these names: Shopping List + master search. */
+async function ogCandidates(env: Env, token: string, catalog: OgCatalog, names: string[]) {
+  const byNorm = new Map<string, { name: string; category: string | null }>();
+  const add = (i: any) => {
+    const name = baseName(i?.name || '');
+    const key = normalizeName(name);
+    if (name && key && !byNorm.has(key))
+      byNorm.set(key, { name, category: i.category || null });
+  };
+  catalog.shopping.forEach(add);
+  if (catalog.masterId && names.length) {
+    // Search the (large) master/history list by ingredient words, one call.
+    const words = [...new Set(names.flatMap((n) =>
+      normalizeName(n).split(' ').filter((w) => w.length > 1)))].slice(0, 40);
+    if (words.length) {
+      const found = extractItems(await mcpCall(env, token, 'get_list_items',
+        { list_id: catalog.masterId, active_only: false, name_contains: words }));
+      found.forEach(add);
+    }
+  }
+  return [...byNorm.values()];
+}
+async function lockedMatches(env: Env, items: any[]) {
+  const keys = items.map((i) => matchKey(i.name, i.gf));
+  const out = new Map<string, { ogName: string; category: string | null }>();
+  if (!keys.length) return out;
+  const rows = (await env.DB.prepare(
+    `SELECT key,og_name,category FROM og_matches WHERE key IN (${keys.map(() => '?').join(',')})`)
+    .bind(...keys).all<any>()).results;
+  for (const r of rows) out.set(r.key, { ogName: r.og_name, category: r.category });
+  return out;
+}
+function cleanShopItems(items: any): any[] {
+  return (Array.isArray(items) ? items : [])
+    .filter((i: any) => i?.name?.trim())
+    .map((i: any) => ({
+      name: String(i.name).trim().replace(/\s*ללג\s*/g, ' ').trim(),
+      purchaseQty: i.purchaseQty != null && i.purchaseQty !== '' && Number(i.purchaseQty) > 0
+        ? Number(i.purchaseQty) : null,
+      purchaseUnit: String(i.purchaseUnit || '').trim(),
+      gf: !!i.gf,
+      match: i.match && typeof i.match === 'object' ? i.match : null,
+    }));
+}
+/** Resolve every item; returns per-item match state + final OG name/note. */
+async function resolveShopItems(env: Env, token: string, items: any[]) {
+  const catalog = await ogCatalog(env, token);
+  const candidates = await ogCandidates(env, token, catalog, items.map((i) => i.name));
+  const locked = await lockedMatches(env, items);
+  const active = catalog.shopping.filter((i: any) => !i.crossed_off);
+  const results = items.map((item) => {
+    const r = resolveMatch(item.name, item.gf, candidates, catalog.categories,
+      locked.get(matchKey(item.name, item.gf)) || null);
+    const finalName = ogItemName(r.ogName, item.purchaseQty, item.purchaseUnit);
+    const note = ogNote(item.gf);
+    const alreadyActive = active.some((a: any) =>
+      normalizeName(a.name) === normalizeName(finalName) &&
+      (a.note || '').trim() === note &&
+      baseName(a.name) === finalName);
+    return { ...item, ...r, finalName, note, alreadyActive };
+  });
+  return { catalog, candidates, results };
+}
+const ogUnreachable = (c: any) => c.json({ ok: false, error: 'og_unreachable',
+  message: 'לא הצלחנו להגיע ל-OurGroceries. שום דבר לא נשלח, נסו שוב בעוד רגע.' }, 502);
+
+// Matching preview: certainty, candidates and existing categories per item.
+app.post('/api/recipes/:id/shopping/match', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'שליחה לרשימת הקניות דורשת מכשיר רשום' }, 401);
+  const { items } = await c.req.json().catch(() => ({}));
+  const clean = cleanShopItems(items);
+  if (!clean.length) return c.json({ error: 'no_items' }, 400);
+  const token = await ogAccessToken(c.env);
+  if (!token) {
+    if (c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1')
+      return c.json({ ok: true, mocked: true, categories: [], results: clean.map((i) => ({
+        name: i.name, certain: true, source: 'mock', ogName: baseName(i.name), category: null,
+        candidates: [], suggestedCategory: null,
+        finalName: ogItemName(i.name, i.purchaseQty, i.purchaseUnit), note: ogNote(i.gf),
+        alreadyActive: false })) });
+    return c.json({ ok: false, error: 'og_not_connected',
+      message: 'OurGroceries עדיין לא מחובר. בקשו מהמנהל לחבר אותו במסך המשפחה.' }, 409);
+  }
+  try {
+    const { catalog, results } = await resolveShopItems(c.env, token, clean);
+    return c.json({ ok: true, categories: catalog.categories, results });
+  } catch { return ogUnreachable(c); }
+});
+// Search existing OG items only (for the matching dialog).
+app.post('/api/og/items/search', async (c) => {
+  const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized' }, 401);
+  const { q } = await c.req.json().catch(() => ({}));
+  const query = String(q || '').trim();
+  if (query.length < 2) return c.json({ items: [] });
+  const token = await ogAccessToken(c.env);
+  if (!token) return c.json({ ok: false, error: 'og_not_connected', message: 'OurGroceries לא מחובר' }, 409);
+  try {
+    const catalog = await ogCatalog(c.env, token);
+    const items = await ogCandidates(c.env, token, catalog, [query]);
+    const nq = normalizeName(query);
+    return c.json({ items: items.filter((i) => normalizeName(i.name).includes(nq)).slice(0, 30) });
+  } catch { return ogUnreachable(c); }
+});
 
 app.post('/api/recipes/:id/shopping', async (c) => {
   const m = requireMember(c); if (!m) return c.json({ error: 'unauthorized', message: 'שליחה לרשימת הקניות דורשת מכשיר רשום' }, 401);
   const { items } = await c.req.json().catch(() => ({}));
-  // Note rules enforced on send too: only a numeric purchase portion and/or
-  // ללג may reach OurGroceries; cooking measures (spoon/cup) are stripped.
-  const purchaseNote = /^[\d¼⅓½⅔¾][\d\s¼⅓½⅔¾.]*\s*(יחידה|יחידות|חבילה|חבילות|קופסה|קופסאות|צרור|גביע|שקית|בקבוק|צנצנת|ראש|ראשים|גבעולים|ענפים|גרם|מ"ל|ק"ג|קג|ליטר)$/;
-  const cleanNote = (note: any) => String(note || '').split('·').map((s) => s.trim())
-    .filter((s) => s === 'ללג' || purchaseNote.test(s)).join(' · ');
-  const clean = (Array.isArray(items) ? items : []).filter((i: any) => i?.name?.trim())
-    .map((i: any) => ({ name: String(i.name).trim().replace(/\s*ללג\s*/g, ' ').trim(), note: cleanNote(i.note) }));
+  const clean = cleanShopItems(items);
   if (!clean.length) return c.json({ error: 'no_items' }, 400);
-  const payload = { listId: OG_LIST_ID, items: clean };
-  const log = async (status: string, detail: string) => c.env.DB.prepare(
+  const log = async (status: string, detail: string, payload: any) => c.env.DB.prepare(
     'INSERT INTO shopping_sends(id,recipe_id,member_id,payload,status,detail,created_at) VALUES(?,?,?,?,?,?,?)')
     .bind(uid(), c.req.param('id'), m.id, JSON.stringify(payload), status, detail, now()).run();
   const token = await ogAccessToken(c.env);
   if (!token) {
+    const payload = { listId: OG_LIST_ID, items: clean.map((i) => ({
+      name: ogItemName(i.name, i.purchaseQty, i.purchaseUnit), note: ogNote(i.gf) })) };
     if (c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1') {
-      await log('mock_sent', 'dev mock: OurGroceries not connected yet');
+      await log('mock_sent', 'dev mock: OurGroceries not connected yet', payload);
       return c.json({ ok: true, mocked: true, payload, message: 'מצב פיתוח: השליחה סומלצה, OurGroceries עדיין לא מחובר' });
     }
-    await log('not_connected', 'OurGroceries not connected');
+    await log('not_connected', 'OurGroceries not connected', payload);
     return c.json({ ok: false, error: 'og_not_connected', payload,
-      message: 'OurGroceries עדיין לא מחובר. אפשר להעתיק את הרשימה ולבקש מהמנהל לחבר.' }, 409);
+      message: 'OurGroceries עדיין לא מחובר. בקשו מהמנהל לחבר אותו במסך המשפחה.' }, 409);
   }
-  try {
-    let existing: any[] = [];
-    try { existing = extractItems(await mcpCall(c.env, token, 'get_list_items', { list_id: OG_LIST_ID, active_only: true })); } catch { /* dedupe best-effort */ }
-    const have = new Set(existing.map((i: any) => `${(i.name || '').trim()}|${(i.note || '').trim()}`));
-    const toAdd = clean.filter((i) => !have.has(`${i.name}|${i.note}`));
-    if (toAdd.length) {
-      await mcpCall(c.env, token, 'edit_items', { operations: toAdd.map((i) => ({
-        action: 'add', list_id: OG_LIST_ID, name: i.name, ...(i.note ? { note: i.note } : {}) })) });
+  let resolved;
+  try { resolved = await resolveShopItems(c.env, token, clean); }
+  catch { return ogUnreachable(c); }
+  const { catalog, candidates, results } = resolved;
+  const candidateByNorm = new Map(candidates.map((x) => [normalizeName(x.name), x]));
+  const finalItems: any[] = [];
+  const toLock: any[] = [];
+  for (const r of results) {
+    if (r.certain) {
+      finalItems.push(r);
+      continue;
     }
-    await log('sent', `added=${toAdd.length} skipped_duplicates=${clean.length - toAdd.length}`);
-    return c.json({ ok: true, added: toAdd.length, skippedDuplicates: clean.length - toAdd.length, payload });
+    // Uncertain: the client must supply a locked match from the dialog,
+    // either an existing OG item or a new item in an existing category.
+    const match = r.match;
+    if (match?.type === 'existing' && match.ogName) {
+      const hit = candidateByNorm.get(normalizeName(match.ogName));
+      if (!hit) return c.json({ ok: false, error: 'match_not_existing',
+        message: `הפריט "${match.ogName}" לא קיים ב-OurGroceries` }, 400);
+      const lockedItem = { ...r, certain: true, source: 'locked', ogName: hit.name,
+        category: hit.category, finalName: ogItemName(hit.name, r.purchaseQty, r.purchaseUnit) };
+      finalItems.push(lockedItem); toLock.push(lockedItem);
+    } else if (match?.type === 'new' && match.category) {
+      if (!catalog.categories.includes(match.category))
+        return c.json({ ok: false, error: 'category_not_existing',
+          message: `הקטגוריה "${match.category}" לא קיימת ב-OurGroceries` }, 400);
+      const lockedItem = { ...r, certain: true, source: 'locked', ogName: baseName(r.name),
+        category: match.category, finalName: ogItemName(r.name, r.purchaseQty, r.purchaseUnit) };
+      finalItems.push(lockedItem); toLock.push(lockedItem);
+    } else {
+      finalItems.push(r); // stays uncertain -> needs-matching response below
+    }
+  }
+  if (finalItems.some((r) => !r.certain)) {
+    return c.json({ ok: false, error: 'needs_matching',
+      message: 'יש פריטים שצריך לשייך לפריט או לקטגוריה קיימים ב-OurGroceries',
+      categories: catalog.categories, results: finalItems }, 409);
+  }
+  // Persist user locks so future sends of these ingredients are certain.
+  for (const r of toLock) {
+    await c.env.DB.prepare(`INSERT INTO og_matches(key,ingredient_name,gf,og_name,category,created_by,updated_at)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET og_name=excluded.og_name,
+      category=excluded.category, updated_at=excluded.updated_at`)
+      .bind(matchKey(r.name, r.gf), r.name, r.gf ? 1 : 0, r.ogName, r.category, m.id, now()).run();
+  }
+  const payload = { listId: OG_LIST_ID, items: finalItems.map((r) => ({
+    name: r.finalName, note: r.note, category: r.category })) };
+  const toAdd = finalItems.filter((r) => !r.alreadyActive);
+  try {
+    if (toAdd.length) {
+      await mcpCall(c.env, token, 'edit_items', { operations: toAdd.map((r) => ({
+        action: 'add', list_id: OG_LIST_ID, name: r.finalName,
+        ...(r.note ? { note: r.note } : {}),
+        ...(r.category ? { category: r.category } : {}) })) });
+      ogCache = null;
+    }
+    await log('sent', `added=${toAdd.length} skipped_duplicates=${finalItems.length - toAdd.length}`, payload);
+    return c.json({ ok: true, added: toAdd.length,
+      skippedDuplicates: finalItems.length - toAdd.length, payload });
   } catch (e: any) {
-    await log('failed', String(e?.message || e));
+    await log('failed', String(e?.message || e), payload);
     return c.json({ ok: false, error: 'og_send_failed', payload,
-      message: 'השליחה ל-OurGroceries נכשלה. אפשר להעתיק את הרשימה ולנסות שוב.' }, 502);
+      message: 'השליחה ל-OurGroceries נכשלה. בדקו את הרשימה לפני ניסיון נוסף.' }, 502);
   }
 });
-
 // ---- admin ----
 app.get('/api/admin/members', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);

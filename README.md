@@ -79,21 +79,28 @@ buying). When absent, purchase fields derive from quantity/unit (grams
 null). The gluten-free badge (🚫🌾 ללא גלוטן) appears only next to
 gluten-relevant items and only in a gluten-free context (the ללא גלוטן
 adaptation selected, or an inherently gluten-free recipe); other items
-are unmarked, and in the original version nothing is marked. The note
-sent is the numeric purchase portion and/or `ללג`, nothing else; the
-server strips anything else (cooking measures included) on send. Sends go
-directly from the Worker to the household OurGroceries account, list
-`Shopping List` (`JAQg0zvmkisJF1bsRf1XT8`) only. Hebrew item names; portion
-and `ללג` go in the item note only, never the name. Sends are deduped
-against active list items and logged. The admin connects once in the family
+are unmarked, and in the original version nothing is marked. Matching (Eyal 2026-12-29): each ingredient is matched against existing
+OurGroceries items (Shopping List + master/history). An exact normalized
+name match, or a previously locked match, is certain and inherits the
+item's name and category. Anything else opens a matching dialog before
+sending: pick an existing OG item (searchable, existing items only) or
+confirm a new item in a category chosen only from existing OG categories
+(`get_categories`; the app never creates a category). Locks persist in the
+`og_matches` table keyed by normalized ingredient name + gluten-free
+variant. The quantity goes in the item name in OG parenthesis format
+(`ביצים (2)`, `חזה עוף (1 ק"ג)`, `פירורי לחם (1 חבילה)`; no purchase
+portion, no parenthesis), and the note is only `ללג` or empty. The sheet
+previews the final OG name and category per item. Sends go directly from
+the Worker to the household OurGroceries account, list `Shopping List`
+(`JAQg0zvmkisJF1bsRf1XT8`) only, are deduped against identical active
+items, and are logged; if OurGroceries is unreachable nothing is sent. The admin connects once in the family
 view (OAuth + PKCE against `https://www.ourgroceries.com/oauth2`; dynamic
 client registration there only accepts allowlisted client names such as
 Muse/Claude with fixed redirect URIs, so the app instead hosts a Client ID
 Metadata Document at `/oauth/client.json` and uses that URL as `client_id`,
 which OurGroceries supports); the refresh token is stored
 AES-GCM-encrypted in D1 with the `APP_SECRET` Worker secret. The MCP
-integration is experimental, so on failure the app shows the list to copy
-and prompts to reconnect. In dev, `OG_MOCK=1` simulates sends until the
+integration is experimental, so on failure the app reports the error and sends nothing. In dev, `OG_MOCK=1` simulates sends until the
 account is connected.
 
 ## Muse API
