@@ -636,7 +636,9 @@ app.get('/oauth/client.json', (c) => {
 app.get('/api/admin/og/status', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
   const connected = !!(await setting(c.env, 'og_tokens_enc'));
-  return c.json({ connected, mockInDev: c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1', listId: OG_LIST_ID });
+  const connectedAt = connected ? await setting(c.env, 'og_connected_at') : null;
+  return c.json({ connected, connectedAt, listName: 'Shopping List',
+    mockInDev: c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1', listId: OG_LIST_ID });
 });
 app.post('/api/admin/og/start', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
@@ -675,12 +677,14 @@ app.get('/api/og/callback', async (c) => {
   await setSetting(c.env, 'og_tokens_enc', await encrypt(c.env, JSON.stringify({
     access_token: t.access_token, refresh_token: t.refresh_token || null,
     expires_at: Date.now() + (t.expires_in || 3600) * 1000 })));
+  await setSetting(c.env, 'og_connected_at', new Date().toISOString());
   await setSetting(c.env, 'og_oauth_pending_enc', null);
   return c.html('<!doctype html><html lang="he" dir="rtl"><body style="font-family:sans-serif;padding:2rem"><h2>OurGroceries מחובר</h2><p>אפשר לחזור לאפליקציה ולשלוח מרכיבים לרשימת הקניות.</p><p><a href="/">חזרה לאפליקציה</a></p></body></html>');
 });
 app.post('/api/admin/og/disconnect', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
   await setSetting(c.env, 'og_tokens_enc', null);
+  await setSetting(c.env, 'og_connected_at', null);
   return c.json({ ok: true });
 });
 

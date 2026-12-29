@@ -779,6 +779,7 @@ function FamilyView({ member, setNotice }: any) {
   const [newInvite, setNewInvite] = useState('');
   const [codeFor, setCodeFor] = useState<any>(null); // {name, link}
   const [removeFor, setRemoveFor] = useState<any>(null);
+  const [ogDisconnectOpen, setOgDisconnectOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const load = async () => {
     setMembers((await api('/api/admin/members')).members);
@@ -931,10 +932,14 @@ function FamilyView({ member, setNotice }: any) {
         <code className="token">{shownToken}</code>
         <div className="row"><button onClick={() => copy(shownToken)}>העתקה</button>
         <button onClick={() => setShownToken('')}>סגירה</button></div></section>}
-      <section className="panel"><h2>OurGroceries</h2>
-        {og?.connected ? <><p>מחובר. מרכיבים נשלחים לרשימת Shopping List.</p>
-          <button onClick={async () => { await api('/api/admin/og/disconnect', { method: 'POST' }); load(); }}>ניתוק</button></>
-        : <><p>לא מחובר{og?.mockInDev ? ' (בפיתוח השליחה מסומלצת)' : ''}. החיבור נעשה פעם אחת על ידי המנהל.</p>
+      <section className={`panel${og?.connected ? ' og-connected' : ''}`}><h2>OurGroceries</h2>
+        {og?.connected ? <>
+          <p className="og-status"><span className="og-badge">✓ מחובר</span>
+            <span>מרכיבים נשלחים לרשימת {og.listName || 'Shopping List'} ב-OurGroceries.</span></p>
+          {og.connectedAt && <p className="muted">חובר בתאריך {new Date(og.connectedAt).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</p>}
+          <button className="danger-solid" onClick={() => setOgDisconnectOpen(true)}>ניתוק OurGroceries</button></>
+        : <><p><span className="og-badge off">לא מחובר</span></p>
+          <p>החיבור נעשה פעם אחת על ידי המנהל{og?.mockInDev ? '. בפיתוח השליחה מסומלצת עד החיבור' : ''}.</p>
           <button className="primary" onClick={async () => {
             try { const j = await api('/api/admin/og/start', { method: 'POST' }); location.href = j.url; }
             catch (e: any) { setNotice(e.message); }
@@ -952,6 +957,23 @@ function FamilyView({ member, setNotice }: any) {
         <ul className="history">{activity.slice(0, 50).map((a) =>
           <li key={a.id}>{new Date(a.createdAt).toLocaleString('he-IL')} · {a.memberName || '—'} · {a.summary}</li>)}</ul>
       </section>
+      {ogDisconnectOpen && (
+        <div className="modal-bg"><div className="modal" role="alertdialog" aria-label="אישור ניתוק OurGroceries">
+          <h2>לנתק את OurGroceries?</h2>
+          <p>שליחת מרכיבים לרשימת Shopping List תפסיק{og?.mockInDev ? ' והשליחה בפיתוח תחזור להיות מסומלצת' : ''},
+            עד חיבור מחדש על ידי המנהל.</p>
+          <div className="row">
+            <button className="danger-solid" onClick={async () => {
+              try {
+                await api('/api/admin/og/disconnect', { method: 'POST' });
+                setNotice('OurGroceries נותק');
+              } catch (e: any) { setNotice(e.message); }
+              setOgDisconnectOpen(false); load();
+            }}>ניתוק</button>
+            <button onClick={() => setOgDisconnectOpen(false)}>ביטול</button>
+          </div>
+        </div></div>
+      )}
     </main>
   );
 }
