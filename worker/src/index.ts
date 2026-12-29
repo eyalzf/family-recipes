@@ -536,26 +536,64 @@ app.get('/api/images/:recipeId/:file', async (c) => {
 });
 
 // ---- OurGroceries: OAuth (admin connects once) + MCP send ----
-async function ogAccessToken(env: Env): Promise<string | null> {
+// OG's authorization-server metadata advertises only the authorization_code
+// grant, and in practice the token response carries no refresh_token, so the
+// access token (expires_in ~3600) cannot be renewed silently. State is
+// therefore explicit: connected / expired (stored token past its expiry, may
+// still be accepted, verified by a read-only probe) / needs_reconnect (OG
+// rejected the token) / not_connected. Never report green for a dead token.
+type OgState = 'connected' | 'expired' | 'needs_reconnect' | 'not_connected';
+type OgToken = { token: string | null; state: OgState; expiresAt: number | null;
+  hasRefreshToken: boolean };
+async function ogStored(env: Env): Promise<any | null> {
   const enc = await setting(env, 'og_tokens_enc');
   if (!enc) return null;
-  try {
-    const t = JSON.parse(await decrypt(env, enc));
-    if (t.access_token && t.expires_at && Date.now() < t.expires_at - 60000) return t.access_token;
-    if (!t.refresh_token) return null;
-    const clientId = await setting(env, 'og_client_id');
-    const resp = await fetch('https://www.ourgroceries.com/oauth2/token', {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: clientId || '' }),
-    });
-    if (!resp.ok) return null;
-    const nt: any = await resp.json();
-    const merged = { access_token: nt.access_token, refresh_token: nt.refresh_token || t.refresh_token,
-      expires_at: Date.now() + (nt.expires_in || 3600) * 1000 };
-    await setSetting(env, 'og_tokens_enc', await encrypt(env, JSON.stringify(merged)));
-    return merged.access_token;
-  } catch { return null; }
+  try { return JSON.parse(await decrypt(env, enc)); } catch { return null; }
 }
+async function ogTryRefresh(env: Env, t: any): Promise<any | null> {
+  const clientId = await setting(env, 'og_client_id');
+  const resp = await fetch('https://www.ourgroceries.com/oauth2/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token,
+      client_id: clientId || '' }),
+  }).catch(() => null);
+  if (!resp?.ok) {
+    await setSetting(env, 'og_refresh_error', resp ? `http_${resp.status}` : 'network');
+    return null;
+  }
+  const nt: any = await resp.json().catch(() => null);
+  if (!nt?.access_token) { await setSetting(env, 'og_refresh_error', 'no_access_token'); return null; }
+  const merged = { access_token: nt.access_token, refresh_token: nt.refresh_token || t.refresh_token,
+    expires_at: Date.now() + (nt.expires_in || 3600) * 1000, expires_in: nt.expires_in || null };
+  await setSetting(env, 'og_tokens_enc', await encrypt(env, JSON.stringify(merged)));
+  await setSetting(env, 'og_refresh_error', null);
+  await setSetting(env, 'og_dead_at', null);
+  return merged;
+}
+async function ogToken(env: Env): Promise<OgToken> {
+  const t = await ogStored(env);
+  if (!t?.access_token) return { token: null, state: 'not_connected', expiresAt: null, hasRefreshToken: false };
+  const hasRefreshToken = !!t.refresh_token;
+  const expiresAt = t.expires_at || null;
+  if (expiresAt && Date.now() < expiresAt - 60000)
+    return { token: t.access_token, state: 'connected', expiresAt, hasRefreshToken };
+  // Past (or near) expiry: refresh proactively when a refresh token exists.
+  if (hasRefreshToken) {
+    const merged = await ogTryRefresh(env, t).catch(() => null);
+    if (merged) return { token: merged.access_token, state: 'connected',
+      expiresAt: merged.expires_at, hasRefreshToken: true };
+    return { token: null, state: 'needs_reconnect', expiresAt, hasRefreshToken };
+  }
+  if (await setting(env, 'og_dead_at'))
+    return { token: null, state: 'needs_reconnect', expiresAt, hasRefreshToken };
+  // No refresh token: hand back the stored token so callers can try it; a
+  // 401 from OG marks the connection needs_reconnect (ogMarkDead).
+  return { token: t.access_token, state: 'expired', expiresAt, hasRefreshToken };
+}
+async function ogMarkDead(env: Env) { await setSetting(env, 'og_dead_at', now()); }
+const ogNeedsReconnect = (c: any) => c.json({ ok: false, error: 'og_needs_reconnect',
+  message: 'חיבור OurGroceries פג. המנהל צריך לחבר מחדש במסך המשפחה, ואז לנסות שוב. שום דבר לא נשלח.' }, 409);
+const isOgAuthError = (e: any) => /mcp_http_(401|403)/.test(String(e?.message || e));
 async function mcpCall(env: Env, accessToken: string, name: string, args: any): Promise<any> {
   let session: string | null = null; let protocol = '2025-11-25'; let seq = 0;
   async function send(method: string, params: any, notification = false): Promise<any> {
@@ -704,8 +742,9 @@ app.post('/api/recipes/:id/shopping/match', async (c) => {
   const { items } = await c.req.json().catch(() => ({}));
   const clean = cleanShopItems(items);
   if (!clean.length) return c.json({ error: 'no_items' }, 400);
-  const token = await ogAccessToken(c.env);
+  const og = await ogToken(c.env); const token = og.token;
   if (!token) {
+    if (og.state === 'needs_reconnect') return ogNeedsReconnect(c);
     if (c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1')
       return c.json({ ok: true, mocked: true, categories: [], results: clean.map((i) => ({
         name: i.name, certain: true, source: 'mock', ogName: baseName(i.name), category: null,
@@ -718,7 +757,10 @@ app.post('/api/recipes/:id/shopping/match', async (c) => {
   try {
     const { catalog, results } = await resolveShopItems(c.env, token, clean);
     return c.json({ ok: true, categories: catalog.categories, results });
-  } catch { return ogUnreachable(c); }
+  } catch (e: any) {
+    if (isOgAuthError(e)) { await ogMarkDead(c.env); return ogNeedsReconnect(c); }
+    return ogUnreachable(c);
+  }
 });
 // Search existing OG items only (for the matching dialog).
 app.post('/api/og/items/search', async (c) => {
@@ -726,15 +768,19 @@ app.post('/api/og/items/search', async (c) => {
   const { q } = await c.req.json().catch(() => ({}));
   const query = String(q || '').trim();
   if (query.length < 2) return c.json({ items: [] });
-  const token = await ogAccessToken(c.env);
-  if (!token) return c.json({ ok: false, error: 'og_not_connected', message: 'OurGroceries לא מחובר' }, 409);
+  const og = await ogToken(c.env); const token = og.token;
+  if (!token) return og.state === 'needs_reconnect' ? ogNeedsReconnect(c)
+    : c.json({ ok: false, error: 'og_not_connected', message: 'OurGroceries לא מחובר' }, 409);
   try {
     const catalog = await ogCatalog(c.env, token);
     const items = await ogCandidates(c.env, token, catalog, [query]);
     // Fuzzy ranked results (exact > prefix > containment > typo-tolerant),
     // not just substring, so בצ / בצלים / בצלל all surface בצל items.
     return c.json({ items: rankCandidates(query, items, 30) });
-  } catch { return ogUnreachable(c); }
+  } catch (e: any) {
+    if (isOgAuthError(e)) { await ogMarkDead(c.env); return ogNeedsReconnect(c); }
+    return ogUnreachable(c);
+  }
 });
 
 app.post('/api/recipes/:id/shopping', async (c) => {
@@ -745,10 +791,11 @@ app.post('/api/recipes/:id/shopping', async (c) => {
   const log = async (status: string, detail: string, payload: any) => c.env.DB.prepare(
     'INSERT INTO shopping_sends(id,recipe_id,member_id,payload,status,detail,created_at) VALUES(?,?,?,?,?,?,?)')
     .bind(uid(), c.req.param('id'), m.id, JSON.stringify(payload), status, detail, now()).run();
-  const token = await ogAccessToken(c.env);
+  const og = await ogToken(c.env); const token = og.token;
   if (!token) {
     const payload = { listId: OG_LIST_ID, items: clean.map((i) => ({
       name: ogItemName(i.name, i.purchaseQty, i.purchaseUnit), note: ogNote(i.gf) })) };
+    if (og.state === 'needs_reconnect') { await log('needs_reconnect', 'OG token expired', payload); return ogNeedsReconnect(c); }
     if (c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1') {
       await log('mock_sent', 'dev mock: OurGroceries not connected yet', payload);
       return c.json({ ok: true, mocked: true, payload, message: 'מצב פיתוח: השליחה סומלצה, OurGroceries עדיין לא מחובר' });
@@ -759,7 +806,10 @@ app.post('/api/recipes/:id/shopping', async (c) => {
   }
   let resolved;
   try { resolved = await resolveShopItems(c.env, token, clean); }
-  catch { return ogUnreachable(c); }
+  catch (e: any) {
+    if (isOgAuthError(e)) { await ogMarkDead(c.env); return ogNeedsReconnect(c); }
+    return ogUnreachable(c);
+  }
   const { catalog, candidates, results } = resolved;
   const candidateByNorm = new Map(candidates.map((x) => [normalizeName(x.name), x]));
   const finalItems: any[] = [];
@@ -817,6 +867,7 @@ app.post('/api/recipes/:id/shopping', async (c) => {
     return c.json({ ok: true, added: toAdd.length,
       skippedDuplicates: finalItems.length - toAdd.length, payload });
   } catch (e: any) {
+    if (isOgAuthError(e)) { await ogMarkDead(c.env); await log('needs_reconnect', 'OG token rejected on send', payload); return ogNeedsReconnect(c); }
     await log('failed', String(e?.message || e), payload);
     return c.json({ ok: false, error: 'og_send_failed', payload,
       message: 'השליחה ל-OurGroceries נכשלה. בדקו את הרשימה לפני ניסיון נוסף.' }, 502);
@@ -971,9 +1022,21 @@ app.get('/oauth/client.json', (c) => {
 });
 app.get('/api/admin/og/status', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
-  const connected = !!(await setting(c.env, 'og_tokens_enc'));
-  const connectedAt = connected ? await setting(c.env, 'og_connected_at') : null;
-  return c.json({ connected, connectedAt, listName: 'Shopping List',
+  const og = await ogToken(c.env);
+  let state: OgState = og.state;
+  // Expired-but-unverified: probe read-only so status reflects reality.
+  if (state === 'expired' && og.token) {
+    try {
+      await mcpCall(c.env, og.token, 'get_categories', {});
+      state = 'connected'; // OG still accepts it past our recorded expiry
+    } catch (e: any) {
+      if (isOgAuthError(e)) { await ogMarkDead(c.env); state = 'needs_reconnect'; }
+    }
+  }
+  const connectedAt = state !== 'not_connected' ? await setting(c.env, 'og_connected_at') : null;
+  return c.json({ connected: state === 'connected', state, connectedAt,
+    expiresAt: og.expiresAt ? new Date(og.expiresAt).toISOString() : null,
+    hasRefreshToken: og.hasRefreshToken, listName: 'Shopping List',
     mockInDev: c.env.IS_DEV_WORKER === 'true' && c.env.OG_MOCK === '1', listId: OG_LIST_ID });
 });
 app.post('/api/admin/og/start', async (c) => {
@@ -1012,7 +1075,9 @@ app.get('/api/og/callback', async (c) => {
   if (!t.access_token) return fail('לא התקבל טוקן גישה.');
   await setSetting(c.env, 'og_tokens_enc', await encrypt(c.env, JSON.stringify({
     access_token: t.access_token, refresh_token: t.refresh_token || null,
-    expires_at: Date.now() + (t.expires_in || 3600) * 1000 })));
+    expires_at: Date.now() + (t.expires_in || 3600) * 1000, expires_in: t.expires_in || null })));
+  await setSetting(c.env, 'og_dead_at', null);
+  await setSetting(c.env, 'og_refresh_error', null);
   await setSetting(c.env, 'og_connected_at', new Date().toISOString());
   await setSetting(c.env, 'og_oauth_pending_enc', null);
   return c.html('<!doctype html><html lang="he" dir="rtl"><body style="font-family:sans-serif;padding:2rem"><h2>OurGroceries מחובר</h2><p>אפשר לחזור לאפליקציה ולשלוח מרכיבים לרשימת הקניות.</p><p><a href="/">חזרה לאפליקציה</a></p></body></html>');
@@ -1021,6 +1086,7 @@ app.post('/api/admin/og/disconnect', async (c) => {
   if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
   await setSetting(c.env, 'og_tokens_enc', null);
   await setSetting(c.env, 'og_connected_at', null);
+  await setSetting(c.env, 'og_dead_at', null);
   return c.json({ ok: true });
 });
 

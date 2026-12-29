@@ -1164,7 +1164,18 @@ function FamilyView({ member, setNotice }: any) {
           <p className="og-status"><span className="og-badge">✓ מחובר</span>
             <span>מרכיבים נשלחים לרשימת {og.listName || 'Shopping List'} ב-OurGroceries.</span></p>
           {og.connectedAt && <p className="muted">חובר בתאריך {new Date(og.connectedAt).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</p>}
+          {og.expiresAt && <p className="muted">תוקף החיבור נבדק אוטומטית. אם יפוג, יופיע כאן כפתור חיבור מחדש.</p>}
           <button className="danger-solid" onClick={() => setOgDisconnectOpen(true)}>ניתוק OurGroceries</button></>
+        : og?.state === 'needs_reconnect' || og?.state === 'expired' ? <>
+          <p className="og-status"><span className="og-badge off">החיבור פג</span>
+            <span>חיבור OurGroceries פג וצריך לחבר מחדש כדי לשלוח מרכיבים לרשימת הקניות.</span></p>
+          <div className="row">
+            <button className="primary" onClick={async () => {
+              try { const j = await api('/api/admin/og/start', { method: 'POST' }); location.href = j.url; }
+              catch (e: any) { setNotice(e.message); }
+            }}>חיבור מחדש ל-OurGroceries</button>
+            <button className="danger-solid" onClick={() => setOgDisconnectOpen(true)}>ניתוק OurGroceries</button>
+          </div></>
         : <><p><span className="og-badge off">לא מחובר</span></p>
           <p>החיבור נעשה פעם אחת על ידי המנהל{og?.mockInDev ? '. בפיתוח השליחה מסומלצת עד החיבור' : ''}.</p>
           <button className="primary" onClick={async () => {
