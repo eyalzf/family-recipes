@@ -126,6 +126,15 @@ label input[type=checkbox] { width: auto; accent-color: var(--brand); }
 .history { padding-inline-start: 18px; }
 .history li { margin: 6px 0; color: var(--history-ink); }
 .token { display: block; word-break: break-all; background: var(--soft); padding: 12px; border-radius: 14px; margin: 10px 0; direction: ltr; text-align: left; }
+.claude-token-panel { border-color: var(--brand); }
+.token-list { list-style: none; padding: 0; margin: 12px 0; }
+.token-list li { padding: 10px 0; border-top: 1px solid var(--line); }
+.token-shown { border: 1px solid var(--danger); border-radius: 16px; padding: 12px 14px; margin: 12px 0; }
+.claude-token-admin { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.update-banner { position: sticky; top: 64px; z-index: 25; display: flex; gap: 10px; align-items: center;
+  flex-wrap: wrap; background: var(--brand-dark); color: #fff; padding: 12px 16px;
+  border-radius: 16px; margin: 14px 0; font-weight: 700; box-shadow: var(--shadow); }
+.update-banner button { min-height: 44px; }
 .actions { margin: 22px 0; }
 footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .9rem; }
 .anon { color: var(--muted); }

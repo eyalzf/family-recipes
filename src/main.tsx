@@ -182,6 +182,8 @@ function App() {
   const [notice, setNotice] = useState('');
   const [inviteState, setInviteState] = useState<any>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [focusTokens, setFocusTokens] = useState(false);
+  const [updateReady, setUpdateReady] = useState<ServiceWorker | null>(null);
   const [filters, setFilters] = useState({ q: '', category: '', glutenFree: false, vegetarian: false, hasFreeze: false, maxTime: '', addedBy: '' });
   const [heroRecipes, setHeroRecipes] = useState<Recipe[]>([]);
   const [heroIdx, setHeroIdx] = useState(0);
@@ -207,8 +209,48 @@ function App() {
         .then((j) => setInviteState({ token: inv, presetName: j.presetName, name: j.presetName }))
         .catch(() => setInviteState({ used: true }));
     }
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   }, []);
+  /* App updates: register the SW, check for a new version on open, on
+     refocus and every 5 minutes. When a new SW is installed and waiting,
+     show "גרסה חדשה זמינה" — tapping רענון activates it and reloads.
+     Nothing reloads mid-use without the tap. */
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    let reg: ServiceWorkerRegistration | null = null;
+    const check = () => { reg?.update().catch(() => {}); };
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((r) => {
+      reg = r;
+      if (r.waiting && navigator.serviceWorker.controller) setUpdateReady(r.waiting);
+      r.addEventListener('updatefound', () => {
+        const installing = r.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller)
+            setUpdateReady(r.waiting || installing);
+        });
+      });
+      check();
+    }).catch(() => {});
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', check);
+    const t = setInterval(check, 5 * 60 * 1000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', check);
+      clearInterval(t);
+    };
+  }, []);
+  const applyUpdate = () => {
+    if (!updateReady) { location.reload(); return; }
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!reloaded) { reloaded = true; location.reload(); }
+    });
+    updateReady.postMessage({ type: 'SKIP_WAITING' });
+    // Fallback if controllerchange never fires (e.g. SW already active).
+    setTimeout(() => { if (!reloaded) location.reload(); }, 3000);
+  };
   useEffect(() => { const t = setTimeout(() => loadRecipes().catch(() => {}), 250); return () => clearTimeout(t); }, [filters]);
   useEffect(() => {
     if (heroRecipes.length < 2) return;
@@ -246,14 +288,22 @@ function App() {
         <nav>
           <button onClick={goList}>מתכונים</button>
           {member && <button onClick={() => { setCurrent(null); setView('edit'); }}>+ מתכון</button>}
+          {member && <button onClick={() => { setFocusTokens(true); setView('profile'); }}>טוקן ל-Muse</button>}
           {member?.role === 'admin' && <button onClick={() => setView('family')}>משפחה</button>}
           {member
-            ? <button onClick={() => setView('profile')}>{member.name}</button>
+            ? <button onClick={() => { setFocusTokens(false); setView('profile'); }}>{member.name}</button>
             : <><span className="anon">צפייה אנונימית</span>
                 <button className="primary enter-code" onClick={() => setPairingOpen(true)}>הזנת קוד</button></>}
         </nav>
       </header>
       {notice && <div className="notice" onClick={() => setNotice('')}>{notice}</div>}
+      {updateReady && (
+        <div className="update-banner" role="status">
+          <span>גרסה חדשה זמינה</span>
+          <button className="primary" onClick={applyUpdate}>רענון</button>
+          <button onClick={() => setUpdateReady(null)}>לא עכשיו</button>
+        </div>
+      )}
       {inviteState && (
         <InviteModal state={inviteState} close={() => { setInviteState(null); window.history.replaceState(null, '', '/'); }}
           onDone={(m: Member) => { setMember(m); setInviteState(null); window.history.replaceState(null, '', '/'); setNotice(`ברוך הבא, ${m.name}`); }} />
@@ -349,7 +399,7 @@ function App() {
           onSaved={async (id: string) => { await loadRecipes(); openRecipe(id); }} />
       )}
       {view === 'family' && member?.role === 'admin' && <FamilyView member={member} setNotice={setNotice} />}
-      {view === 'profile' && member && <ProfileView member={member} setMember={setMember} setNotice={setNotice} />}
+      {view === 'profile' && member && <ProfileView member={member} setMember={setMember} setNotice={setNotice} focusTokens={focusTokens} />}
       <footer>צפייה פתוחה לכולם · עריכה ושליחה לרשימת הקניות דורשות מכשיר רשום</footer>
     </div>
   );
@@ -999,7 +1049,7 @@ function FamilyView({ member, setNotice }: any) {
   const [activity, setActivity] = useState<any[]>([]);
   const [og, setOg] = useState<any>(null);
   const [storage, setStorage] = useState<any>(null);
-  const [shownToken, setShownToken] = useState('');
+  const [shownToken, setShownToken] = useState<any>(null); // {token, name}
   const [addOpen, setAddOpen] = useState(false);
   const [newName, setNewName] = useState(''); const [newRole, setNewRole] = useState('editor');
   const [newInvite, setNewInvite] = useState('');
@@ -1032,7 +1082,9 @@ function FamilyView({ member, setNotice }: any) {
         <button className="primary" onClick={() => { setAddOpen(true); setNewInvite(''); setNewName(''); setNewRole('editor'); }}>
           + הוספת חבר</button>
       </div>
-      <p className="muted">העמוד הזה גלוי למנהלים בלבד.</p>
+      <p className="muted">העמוד הזה גלוי למנהלים בלבד. טוקן ל-Muse כל חבר יוצר בעצמו בפרופיל שלו,
+        או המנהל יוצר עבורו מכפתור ״טוקן ל-Muse״ בשורת החבר.</p>
+      <ClaudeTokenPanel setNotice={setNotice} />
       <PairingCodePanel setNotice={setNotice} />
       <section className="panel">
         <div className="table-wrap">
@@ -1059,6 +1111,8 @@ function FamilyView({ member, setNotice }: any) {
                     <td>{m.deviceCount}</td>
                     <td><div className="row table-actions">
                       <button onClick={() => generateCode(m)}>הפקת קוד</button>
+                      <button aria-expanded={expanded === m.id}
+                        onClick={() => setExpanded(m.id)}>טוקן ל-Muse</button>
                       <button className="danger" disabled={m.id === member.id}
                         title={m.id === member.id ? 'אי אפשר להסיר את עצמך' : `הסרת ${m.name}`}
                         onClick={() => setRemoveFor(m)}>הסרה</button>
@@ -1079,15 +1133,24 @@ function FamilyView({ member, setNotice }: any) {
                         ? <div className="row"><span>קישור הזמנה ממתין (חד-פעמי):</span>
                             <button onClick={() => copy(m.inviteLink)}>העתקה</button></div>
                         : <p className="muted">אין קישור הזמנה ממתין. ״הפקת קוד״ יוצר קישור חד-פעמי למכשיר נוסף.</p>}
-                      <div className="row">
-                        <span>טוקני Muse: {m.apiTokens.length}</span>
-                        <button onClick={async () => {
-                          const j = await api(`/api/admin/members/${m.id}/api-token`, { method: 'POST', body: JSON.stringify({ label: 'Muse' }) });
-                          setShownToken(j.token); load();
-                        }}>יצירת טוקן Muse</button>
-                        {m.apiTokens.map((t: any) => <button key={t.id} onClick={async () => {
-                          await api(`/api/admin/api-tokens/${t.id}`, { method: 'DELETE' }); load();
-                        }}>ביטול טוקן ({t.label})</button>)}
+                      <div className="claude-token-admin">
+                        <div className="row">
+                          <strong>טוקן ל-Muse</strong>
+                          <span className="muted">פעילים: {m.apiTokens.length}. כל חבר יכול גם ליצור טוקן בעצמו בפרופיל שלו.</span>
+                          <button className="primary" onClick={async () => {
+                            const j = await api(`/api/admin/members/${m.id}/api-token`, { method: 'POST', body: JSON.stringify({ label: 'Muse' }) });
+                            setShownToken({ token: j.token, name: m.name }); load();
+                          }}>יצירת טוקן Muse עבור {m.name}</button>
+                        </div>
+                        {m.apiTokens.map((t: any) => <div className="row" key={t.id}>
+                          <span className="muted">{t.label} · נוצר {new Date(t.created_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}
+                            {' · שימוש אחרון: '}{t.last_used_at
+                              ? new Date(t.last_used_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })
+                              : 'עוד לא נעשה בו שימוש'}</span>
+                          <button className="danger" onClick={async () => {
+                            await api(`/api/admin/api-tokens/${t.id}`, { method: 'DELETE' }); load();
+                          }}>ביטול טוקן</button>
+                        </div>)}
                       </div>
                     </td></tr>
                   )}
@@ -1155,10 +1218,11 @@ function FamilyView({ member, setNotice }: any) {
           </div>
         </div></div>
       )}
-      {shownToken && <section className="panel warn"><h2>טוקן Muse חדש (מוצג פעם אחת)</h2>
-        <code className="token">{shownToken}</code>
-        <div className="row"><button onClick={() => copy(shownToken)}>העתקה</button>
-        <button onClick={() => setShownToken('')}>סגירה</button></div></section>}
+      {shownToken && <section className="panel warn"><h2>טוקן Muse חדש עבור {shownToken.name}</h2>
+        <p className="err">⚠️ הטוקן מוצג פעם אחת בלבד. העתיקו אותו עכשיו, אי אפשר לראות אותו שוב.</p>
+        <code className="token">{shownToken.token}</code>
+        <div className="row"><button className="primary" onClick={() => copy(shownToken.token)}>העתקת הטוקן</button>
+        <button onClick={() => setShownToken(null)}>סגירה</button></div></section>}
       <section className={`panel${og?.connected ? ' og-connected' : ''}`}><h2>OurGroceries</h2>
         {og?.connected ? <>
           <p className="og-status"><span className="og-badge">✓ מחובר</span>
@@ -1216,7 +1280,66 @@ function FamilyView({ member, setNotice }: any) {
   );
 }
 
-function ProfileView({ member, setMember, setNotice }: any) {
+/* Muse token self-service: every registered editor/admin generates and
+   revokes their own token here. The token lets their Muse add recipes
+   as them; it is shown once, stored hashed on the server. */
+function ClaudeTokenPanel({ setNotice, focus }: any) {
+  const [tokens, setTokens] = useState<any[]>([]);
+  const [shown, setShown] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const panelRef = useRef<HTMLElement>(null);
+  const load = async () => {
+    try { setTokens((await api('/api/me/api-tokens')).tokens); }
+    catch (e: any) { setErr(e.message); }
+  };
+  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (focus) panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [focus]);
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setNotice('הטוקן הועתק'));
+  const generate = async () => {
+    setBusy(true); setErr('');
+    try {
+      const j = await api('/api/me/api-tokens', { method: 'POST', body: JSON.stringify({ label: 'Muse' }) });
+      setShown(j.token); load();
+    } catch (e: any) { setErr(e.message); }
+    setBusy(false);
+  };
+  const fmt = (iso: string | null) => iso
+    ? new Date(iso).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : 'עוד לא נעשה בו שימוש';
+  return (
+    <section className="panel claude-token-panel" ref={panelRef} id="claude-token">
+      <h2>טוקן ל-Muse</h2>
+      <p className="muted">הטוקן מאפשר ל-Muse שלכם להוסיף ולערוך מתכונים בשמכם.
+        יוצרים טוקן כאן, ומדביקים אותו פעם אחת בהגדרת החיבור של Muse.</p>
+      {shown && <div className="token-shown">
+        <p className="err">⚠️ הטוקן מוצג פעם אחת בלבד. העתיקו אותו עכשיו ושמרו במקום בטוח,
+          אי אפשר לראות אותו שוב. מי שיש לו את הטוקן יכול לפעול בשמכם.</p>
+        <code className="token">{shown}</code>
+        <div className="row">
+          <button className="primary" onClick={() => copy(shown)}>העתקת הטוקן</button>
+          <button onClick={() => setShown('')}>סגירה</button>
+        </div>
+      </div>}
+      {err && <p className="err">{err}</p>}
+      {tokens.length > 0 && <ul className="token-list">
+        {tokens.map((t) => <li key={t.id} className="row spread">
+          <span>{t.label} · נוצר {fmt(t.createdAt)} · שימוש אחרון: {fmt(t.lastUsedAt)}</span>
+          <button className="danger" onClick={async () => {
+            try { await api(`/api/me/api-tokens/${t.id}`, { method: 'DELETE' }); setNotice('הטוקן בוטל'); load(); }
+            catch (e: any) { setErr(e.message); }
+          }}>ביטול טוקן</button>
+        </li>)}
+      </ul>}
+      {!tokens.length && !shown && <p className="muted">אין עדיין טוקן פעיל.</p>}
+      <button className="primary" disabled={busy} onClick={generate}>
+        {tokens.length ? 'יצירת טוקן נוסף ל-Muse' : 'יצירת טוקן ל-Muse'}</button>
+    </section>
+  );
+}
+
+function ProfileView({ member, setMember, setNotice, focusTokens }: any) {
   const [name, setName] = useState(member.name);
   return (
     <main className="form"><h1>הפרופיל שלי</h1>
@@ -1229,6 +1352,7 @@ function ProfileView({ member, setMember, setNotice }: any) {
         <button onClick={() => { localStorage.removeItem('fr_device_token'); location.reload(); }}>ניתוק המכשיר</button>
       </div>
       <p className="muted">הרשאה: {member.role === 'admin' ? 'מנהל' : 'עורך'}</p>
+      <ClaudeTokenPanel setNotice={setNotice} focus={focusTokens} />
       <PairingCodePanel setNotice={setNotice} />
     </main>
   );

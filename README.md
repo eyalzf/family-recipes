@@ -115,9 +115,17 @@ account is connected.
 
 ## Muse API
 
-Scoped per-member API tokens (admin generates/revokes in the family view;
-shown once, stored hashed). Maxi uses Eyal's token, Lucy uses Daniel's;
-each writes as that member. Base URL is the app origin. Header:
+Scoped per-member API tokens, self-service for every editor/admin: the
+"טוקן ל-Muse" entry in the header/nav opens the profile panel (also on
+the admin family page), where a member generates (shown once, copy
+button, warning), lists (created/last used) and revokes their own
+tokens via `GET/POST /api/me/api-tokens` and
+`DELETE /api/me/api-tokens/:id` (device session only; a Muse token
+cannot manage tokens; anonymous gets 401; max 10 active). Admins can
+additionally create/revoke other members' tokens from the family table
+("טוקן ל-Muse" button per row). Tokens are stored hashed. Maxi uses
+Eyal's token, Lucy uses Daniel's; each writes as that member. Base URL
+is the app origin. Header:
 `Authorization: Bearer fr_...`
 
 - `GET /api/recipes?q=&category=&glutenFree=1&vegetarian=1&hasFreeze=1&maxTime=&addedBy=`
@@ -187,6 +195,18 @@ wedges or frame. Generated in `public/`: `favicon.ico` (16/32/48),
 `icon-192.png` / `icon-512.png` (any) and `icon-maskable-192.png` /
 `icon-maskable-512.png` (artwork in the central 80% safe zone on the same
 full-bleed background).
+
+## App updates / refreshing
+
+The app shell (`/`, `/index.html`), `/sw.js` and the manifest are served
+`no-store`, hashed `/assets/*` are immutable, and the service worker is
+stamped with a build version at bundle time, so every deploy is detected
+promptly: navigations are network-first, the app checks for a new SW on
+open/refocus/every 5 minutes, and when one is waiting it shows
+"גרסה חדשה זמינה" with a רענון button (nothing reloads mid-use without
+the tap). Manual refresh: browser — pull-to-refresh or reload; iOS PWA —
+close the app fully (swipe it away in the app switcher) and reopen, or
+tap רענון on the update banner when it appears.
 
 ## Backups
 

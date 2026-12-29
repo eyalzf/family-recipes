@@ -101,6 +101,60 @@ app.put('/api/me', async (c) => {
   return c.json({ member: { ...m, name: name.trim() } });
 });
 
+// ---- Muse API tokens: self-service for every editor/admin ----
+// Any registered member (editor or admin) manages their OWN tokens from
+// their profile; admins can additionally manage others' in the family
+// table. Token management requires a device session: a Muse API token
+// itself must not be able to mint or revoke tokens. Anonymous: 401.
+const MAX_ACTIVE_API_TOKENS = 10;
+async function createApiToken(env: Env, memberId: string, label: any) {
+  const token = 'fr_' + randToken();
+  const id = uid();
+  const cleanLabel = String(label || 'Muse').trim().slice(0, 40) || 'Muse';
+  await env.DB.prepare('INSERT INTO api_tokens(id,member_id,label,token_hash,created_at) VALUES(?,?,?,?,?)')
+    .bind(id, memberId, cleanLabel, await sha256(token), now()).run();
+  return { id, token, label: cleanLabel };
+}
+const tokenRow = (t: any) => ({ id: t.id, label: t.label, createdAt: t.created_at,
+  lastUsedAt: t.last_used_at || null });
+function requireDeviceMember(c: any): Member | null {
+  const m = requireMember(c);
+  return m && c.get('via') === 'device' ? m : null;
+}
+app.get('/api/me/api-tokens', async (c) => {
+  const m = requireDeviceMember(c);
+  if (!m) return c.json({ error: 'unauthorized', message: 'צריך מכשיר רשום כדי לנהל טוקני Muse' }, 401);
+  const rows = (await c.env.DB.prepare(
+    'SELECT id,label,created_at,last_used_at FROM api_tokens WHERE member_id=? AND revoked_at IS NULL ORDER BY created_at DESC')
+    .bind(m.id).all<any>()).results;
+  return c.json({ tokens: rows.map(tokenRow) });
+});
+app.post('/api/me/api-tokens', async (c) => {
+  const m = requireDeviceMember(c);
+  if (!m) return c.json({ error: 'unauthorized', message: 'צריך מכשיר רשום כדי ליצור טוקן Muse' }, 401);
+  const active = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM api_tokens WHERE member_id=? AND revoked_at IS NULL')
+    .bind(m.id).first<any>();
+  if ((active?.n || 0) >= MAX_ACTIVE_API_TOKENS)
+    return c.json({ error: 'too_many_tokens',
+      message: `יש כבר ${MAX_ACTIVE_API_TOKENS} טוקנים פעילים. בטלו טוקן ישן לפני יצירת חדש.` }, 400);
+  const { label } = await c.req.json().catch(() => ({}));
+  const created = await createApiToken(c.env, m.id, label);
+  await audit(c.env, null, m.id, 'api_token_created', `${m.name} יצר/ה טוקן Muse (${created.label})`);
+  return c.json({ ...created, note: 'הטוקן מוצג פעם אחת בלבד' }, 201);
+});
+app.delete('/api/me/api-tokens/:id', async (c) => {
+  const m = requireDeviceMember(c);
+  if (!m) return c.json({ error: 'unauthorized', message: 'צריך מכשיר רשום כדי לבטל טוקן Muse' }, 401);
+  // own tokens only; someone else's id looks exactly like a missing one
+  const upd = await c.env.DB.prepare(
+    'UPDATE api_tokens SET revoked_at=? WHERE id=? AND member_id=? AND revoked_at IS NULL')
+    .bind(now(), c.req.param('id'), m.id).run();
+  if (!upd.meta.changes) return c.json({ error: 'not_found' }, 404);
+  await audit(c.env, null, m.id, 'api_token_revoked', `${m.name} ביטל/ה טוקן Muse`);
+  return c.json({ ok: true });
+});
+
 // ---- invites: single-use, per-device registration ----
 app.post('/api/invite/peek', async (c) => {
   const { token } = await c.req.json().catch(() => ({}));
@@ -966,19 +1020,22 @@ app.delete('/api/admin/devices/:id', async (c) => {
   return c.json({ ok: true });
 });
 app.post('/api/admin/members/:id/api-token', async (c) => {
-  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
-  const target = await c.env.DB.prepare('SELECT id FROM members WHERE id=?').bind(c.req.param('id')).first<any>();
+  const admin = requireAdmin(c); if (!admin) return c.json({ error: 'forbidden' }, 403);
+  const target = await c.env.DB.prepare('SELECT id,name FROM members WHERE id=?').bind(c.req.param('id')).first<any>();
   if (!target) return c.json({ error: 'not_found' }, 404);
   const { label } = await c.req.json().catch(() => ({}));
-  const token = 'fr_' + randToken();
-  const id = uid();
-  await c.env.DB.prepare('INSERT INTO api_tokens(id,member_id,label,token_hash,created_at) VALUES(?,?,?,?,?)')
-    .bind(id, c.req.param('id'), label || 'Muse', await sha256(token), now()).run();
-  return c.json({ id, token, note: 'הטוקן מוצג פעם אחת בלבד' }, 201);
+  const created = await createApiToken(c.env, target.id, label);
+  await audit(c.env, null, admin.id, 'api_token_created',
+    `${admin.name} יצר/ה טוקן Muse עבור ${target.name} (${created.label})`);
+  return c.json({ ...created, note: 'הטוקן מוצג פעם אחת בלבד' }, 201);
 });
 app.delete('/api/admin/api-tokens/:id', async (c) => {
-  if (!requireAdmin(c)) return c.json({ error: 'forbidden' }, 403);
-  await c.env.DB.prepare('UPDATE api_tokens SET revoked_at=? WHERE id=?').bind(now(), c.req.param('id')).run();
+  const admin = requireAdmin(c); if (!admin) return c.json({ error: 'forbidden' }, 403);
+  const upd = await c.env.DB.prepare(
+    'UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL')
+    .bind(now(), c.req.param('id')).run();
+  if (!upd.meta.changes) return c.json({ error: 'not_found' }, 404);
+  await audit(c.env, null, admin.id, 'api_token_revoked', `${admin.name} ביטל/ה טוקן Muse`);
   return c.json({ ok: true });
 });
 app.get('/api/admin/activity', async (c) => {
@@ -1098,7 +1155,19 @@ app.get('*', (c) => {
   const asset = DIST_ASSETS[path] || DIST_ASSETS['/index.html'];
   if (!asset) return c.text('not found', 404);
   const ext = path.slice(path.lastIndexOf('.'));
-  const headers = { 'Content-Type': MIME[ext] || 'text/html; charset=utf-8', 'Cache-Control': path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache' };
+  // App shell, service worker and manifest must never be served stale
+  // (iOS PWA especially): no-store forces a fresh fetch on every open,
+  // so a new deploy is picked up immediately. Hashed /assets/* are
+  // immutable and cache forever; icons revalidate.
+  const noStore = path === '/' || path === '/index.html' || path === '/sw.js'
+    || path === '/manifest.webmanifest' || !DIST_ASSETS[path];
+  const headers: Record<string, string> = {
+    'Content-Type': MIME[ext] || 'text/html; charset=utf-8',
+    'Cache-Control': path.startsWith('/assets/')
+      ? 'public, max-age=31536000, immutable'
+      : noStore ? 'no-store, no-cache, must-revalidate' : 'no-cache',
+  };
+  if (path === '/sw.js') headers['Service-Worker-Allowed'] = '/';
   if (asset.encoding === 'base64') {
     return new Response(Uint8Array.from(atob(asset.body), (ch) => ch.charCodeAt(0)), { headers });
   }
