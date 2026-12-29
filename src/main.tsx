@@ -289,7 +289,7 @@ function App() {
           {member && <button onClick={() => { setCurrent(null); setView('edit'); }}>+ מתכון</button>}
           {member?.role === 'admin' && <button onClick={() => setView('family')}>משפחה</button>}
           {member
-            ? <button aria-label={`הפרופיל שלי (${member.name})`} title="הפרופיל שלי" onClick={() => setView('profile')}>👤 פרופיל</button>
+            ? <button className="profile-nav" aria-label={`הפרופיל שלי (${member.name})`} title="הפרופיל שלי" onClick={() => setView('profile')}>👤 {member.name}</button>
             : <><span className="anon">צפייה אנונימית</span>
                 <button className="primary enter-code" onClick={() => setPairingOpen(true)}>הזנת קוד</button></>}
         </nav>

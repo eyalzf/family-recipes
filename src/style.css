@@ -26,6 +26,7 @@ header {
 .logo { font-size: 1.3rem; font-weight: 800; background: none; border: none; cursor: pointer; color: var(--brand-dark); padding: 4px 0; }
 .dev-badge { background: var(--danger); color: #fff; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 700; }
 nav { margin-inline-start: auto; display: flex; gap: 8px; align-items: center; }
+nav .profile-nav { max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button, .file-btn {
   background: var(--surface); border: 1px solid var(--line); border-radius: 999px;
   padding: 8px 16px; cursor: pointer; font-size: .95rem; color: var(--ink);
@@ -162,6 +163,7 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
   }
   header nav { gap: 4px; }
   header nav button { border-color: transparent; background: transparent; font-weight: 700; padding-inline: 10px; }
+  header nav .profile-nav { max-width: 6em; }
   .shop-row { grid-template-columns: 24px 1fr; }
   .shop-row input:last-child { grid-column: 2; }
 }
