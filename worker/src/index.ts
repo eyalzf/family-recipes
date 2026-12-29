@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { DIST_ASSETS } from './dist-assets';
 // @ts-ignore plain-JS shared module (also used by the frontend preview)
-import { baseName, normalizeName, matchKey, ogItemName, ogNote, resolveMatch } from '../../shared/og-match.js';
+import { baseName, normalizeName, matchKey, ogItemName, ogNote, resolveMatch, rankCandidates, singular } from '../../shared/og-match.js';
 
 type Env = {
   DB: D1Database;
@@ -460,8 +460,14 @@ type OgCatalog = { categories: string[]; shopping: any[]; masterId: string | nul
 let ogCache: { at: number; data: OgCatalog } | null = null;
 async function ogCatalog(env: Env, token: string): Promise<OgCatalog> {
   if (ogCache && Date.now() - ogCache.at < 60_000) return ogCache.data;
-  const lists = extractJson(await mcpCall(env, token, 'get_lists', {})).lists || [];
-  const masterId = lists.find((l: any) => l.type === 'master')?.id || null;
+  // get_lists returns a bare JSON array of {id,name,list_type} (verified
+  // live 2026-12-29; the old {lists:[{type}]} assumption meant the master
+  // list was never found and only Shopping List items could match).
+  const listsJson = extractJson(await mcpCall(env, token, 'get_lists', {}));
+  const lists = Array.isArray(listsJson) ? listsJson : (listsJson.lists || []);
+  const masterId = lists.find((l: any) =>
+    String(l.list_type || l.type || '').toLowerCase() === 'master' ||
+    /master/i.test(l.name || ''))?.id || null;
   const catJson = extractJson(await mcpCall(env, token, 'get_categories', {}));
   const categories: string[] = (catJson.categories || catJson.names || [])
     .map((x: any) => (typeof x === 'string' ? x : x?.name)).filter(Boolean);
@@ -483,8 +489,20 @@ async function ogCandidates(env: Env, token: string, catalog: OgCatalog, names: 
   catalog.shopping.forEach(add);
   if (catalog.masterId && names.length) {
     // Search the (large) master/history list by ingredient words, one call.
-    const words = [...new Set(names.flatMap((n) =>
-      normalizeName(n).split(' ').filter((w) => w.length > 1)))].slice(0, 40);
+    // name_contains is OR + substring (verified live). Add fuzzy variants
+    // so plurals/typos still pull the right items into the candidate pool:
+    // singular form (בצלים->בצל), drop-last-char (בצלל->בצל), and for a
+    // short query a 2-char prefix (transposed typo still finds בצל).
+    const baseWords = [...new Set(names.flatMap((n) =>
+      normalizeName(n).split(' ').filter((w) => w.length > 1)))];
+    const variants = new Set<string>();
+    for (const w of baseWords) {
+      variants.add(w);
+      const s = singular(w); if (s !== w && s.length > 1) variants.add(s);
+      if (w.length >= 4) variants.add(w.slice(0, -1));
+      if (baseWords.length <= 3 && w.length >= 3) variants.add(w.slice(0, 2));
+    }
+    const words = [...variants].slice(0, 60);
     if (words.length) {
       const found = extractItems(await mcpCall(env, token, 'get_list_items',
         { list_id: catalog.masterId, active_only: false, name_contains: words }));
@@ -570,8 +588,9 @@ app.post('/api/og/items/search', async (c) => {
   try {
     const catalog = await ogCatalog(c.env, token);
     const items = await ogCandidates(c.env, token, catalog, [query]);
-    const nq = normalizeName(query);
-    return c.json({ items: items.filter((i) => normalizeName(i.name).includes(nq)).slice(0, 30) });
+    // Fuzzy ranked results (exact > prefix > containment > typo-tolerant),
+    // not just substring, so בצ / בצלים / בצלל all surface בצל items.
+    return c.json({ items: rankCandidates(query, items, 30) });
   } catch { return ogUnreachable(c); }
 });
 

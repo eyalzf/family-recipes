@@ -93,6 +93,21 @@ try:
         s, j = http("POST", "/api/og/items/search", {"q": "חמאה"}, token=device)
         check("og item search returns existing items only",
               s == 200 and all(i.get("name") for i in j.get("items", [])), str(j)[:200])
+        # Fuzzy matching regression (Eyal 2026-12-29): בצל exists in the
+        # OG master list and must resolve certain; search is fuzzy.
+        s, j = http("POST", f"/api/recipes/{rid}/shopping/match",
+                    {"items": [{"name": "בצל", "purchaseQty": 2,
+                                "purchaseUnit": "יחידות", "gf": False}]}, token=device)
+        r0 = (j.get("results") or [{}])[0]
+        check("og match: בצל exact certain from master list",
+              s == 200 and r0.get("certain") is True and r0.get("ogName") == "בצל"
+              and r0.get("category") == "פירות וירקות", str(r0)[:300])
+        for q in ("בצ", "בצלים", "בצלל"):
+            s, j = http("POST", "/api/og/items/search", {"q": q}, token=device)
+            names = [i.get("name") for i in j.get("items", [])]
+            check(f"og fuzzy search {q} surfaces בצל items",
+                  s == 200 and "בצל" in names and "בצל ירוק" in names
+                  and "בצל סגול" in names, str(names[:8]))
         j = {"payload": {"listId": "JAQg0zvmkisJF1bsRf1XT8", "items": [
             {"name": "פירורי לחם (1 חבילה)", "note": "ללג"}, {"name": "מלח", "note": ""},
             {"name": "ביצים (2)", "note": ""}]}}

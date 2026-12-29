@@ -64,20 +64,89 @@ export function ogNote(gf) {
 }
 
 function tokens(name) {
-  return new Set(normalizeName(name).split(' ').filter((t) => t.length > 1));
+  return normalizeName(name).split(' ').filter((t) => t.length > 1);
 }
 
-/** Similarity score 0..1 for candidate ranking (never enough for certain). */
-export function similarity(a, b) {
-  const na = normalizeName(a); const nb = normalizeName(b);
-  if (!na || !nb) return 0;
-  if (na === nb) return 1;
-  const ta = tokens(a); const tb = tokens(b);
-  let common = 0;
-  for (const t of ta) if (tb.has(t)) common++;
-  const jaccard = common / Math.max(1, new Set([...ta, ...tb]).size);
-  const substring = na.includes(nb) || nb.includes(na) ? 0.55 : 0;
-  return Math.max(jaccard, substring);
+/** Crude Hebrew singular/plural folding: בצלים->בצל, עגבניות->עגבני. */
+export function singular(word) {
+  const w = String(word || '');
+  if (w.length > 4 && w.endsWith('יות')) return w.slice(0, -3) + 'י';
+  if (w.length > 3 && (w.endsWith('ים') || w.endsWith('ות'))) return w.slice(0, -2);
+  return w;
+}
+function folded(name) {
+  return tokens(name).map(singular).join(' ');
+}
+
+function editDistance(a, b) {
+  const m = a.length; const n = b.length;
+  if (!m || !n) return Math.max(m, n);
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++)
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
+        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function editRatio(a, b) {
+  if (!a || !b) return 0;
+  return 1 - editDistance(a, b) / Math.max(a.length, b.length);
+}
+
+/**
+ * Fuzzy score 0..100 for suggestion ranking (never enough for certain;
+ * only an exact normalized match or a user lock is certain).
+ * Tiers: exact > plural-folded equal > word-boundary prefix > prefix >
+ * all query words present > word-prefix > substring > typo (edit distance).
+ */
+export function fuzzyScore(query, candidate) {
+  const q = normalizeName(query); const c = normalizeName(candidate);
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+  if (folded(q) === folded(c)) return 92;
+  let score = 0;
+  if (c.startsWith(q + ' ')) score = Math.max(score, 88);
+  else if (q.startsWith(c + ' ')) score = Math.max(score, 85);
+  else if (c.startsWith(q) || q.startsWith(c)) score = Math.max(score, 80);
+  const qt = tokens(q); const ct = tokens(c);
+  const ctSet = new Set(ct); const ctFolded = new Set(ct.map(singular));
+  if (qt.length && qt.every((t) => ctSet.has(t) || ctFolded.has(singular(t))))
+    score = Math.max(score, 78);
+  else if (qt.length && qt.every((t) =>
+    ct.some((x) => x.startsWith(t) || t.startsWith(x) ||
+      singular(x).startsWith(singular(t)))))
+    score = Math.max(score, 72);
+  if (c.includes(q) || q.includes(c)) score = Math.max(score, 65);
+  const common = qt.filter((t) => ctSet.has(t)).length;
+  if (common) score = Math.max(score, 45 + 25 * (common / Math.max(qt.length, ct.length)));
+  // Typo tolerance: whole name and best per-word alignment.
+  const whole = editRatio(q.replace(/ /g, ''), c.replace(/ /g, ''));
+  let wordBest = 0;
+  for (const t of qt) for (const x of ct)
+    wordBest = Math.max(wordBest, editRatio(singular(t), singular(x)));
+  const typo = Math.max(whole, qt.length === 1 ? wordBest : wordBest * 0.9);
+  if (typo >= 0.55) score = Math.max(score, Math.round(35 + 40 * typo));
+  return score;
+}
+
+/** Back-compat 0..1 similarity. */
+export function similarity(a, b) { return fuzzyScore(a, b) / 100; }
+
+/** Ranked fuzzy suggestions from the catalog, best first. */
+export function rankCandidates(query, catalog, limit = 8) {
+  const seen = new Set();
+  return (catalog || [])
+    .map((item) => ({ name: baseName(item.name), category: item.category || null,
+      score: fuzzyScore(query, item.name) }))
+    .filter((c) => c.name && c.score >= 40)
+    .sort((a, b) => b.score - a.score || a.name.length - b.name.length ||
+      a.name.localeCompare(b.name, 'he'))
+    .filter((c) => { const k = normalizeName(c.name);
+      if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, limit);
 }
 
 /**
@@ -138,13 +207,7 @@ export function resolveMatch(name, gf, catalog, categories, locked) {
     return { certain: true, source: 'exact', ogName: baseName(exact.name),
       category: exact.category || null, candidates: [], suggestedCategory: null };
   }
-  const candidates = (catalog || [])
-    .map((item) => ({ name: baseName(item.name), category: item.category || null,
-      score: similarity(name, item.name) }))
-    .filter((c) => c.score >= 0.3)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 8)
-    .map(({ name: n, category }) => ({ name: n, category }));
+  const candidates = rankCandidates(name, catalog, 8);
   return { certain: false, source: 'none', ogName: baseName(name), category: null,
     candidates, suggestedCategory: suggestCategory(name, categories) };
 }

@@ -722,9 +722,9 @@ function MatchDialog({ uncertain, categories, busy, close, onLock }: any) {
   const [found, setFound] = useState<Record<string, any[]>>({});
   const timers = useRef<Record<string, any>>({});
   const doSearch = (uid: string, q: string) => {
-    setSearch({ ...search, [uid]: q });
+    setSearch((s: any) => ({ ...s, [uid]: q }));
     clearTimeout(timers.current[uid]);
-    if (q.trim().length < 2) { setFound({ ...found, [uid]: [] }); return; }
+    if (q.trim().length < 2) { setFound((f: any) => ({ ...f, [uid]: [] })); return; }
     timers.current[uid] = setTimeout(async () => {
       try {
         const j = await api('/api/og/items/search', { method: 'POST', body: JSON.stringify({ q }) });
