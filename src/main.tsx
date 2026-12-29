@@ -372,13 +372,18 @@ function App() {
                 </div>
                 <div className="card-body">
                   <h3>{r.title} {r.demo && <span className="demo">דמו</span>}</h3>
-                  <p>{r.description}</p>
+                  <p className="card-desc">{r.description}</p>
                   <div className="tags">
                     {r.prepMinutes && <span>⏱ {r.prepMinutes} דק׳</span>}
                     <span>{r.servings} {r.servingsUnit}</span>
-                    {r.glutenFree && <span>ללא גלוטן</span>}{r.vegetarian && <span>צמחוני</span>}
-                    {r.addedByName && <span>הוסיף: {r.addedByName}</span>}
+                    {r.glutenFree && <span>ללא גלוטן</span>}
                   </div>
+                  {(r.vegetarian || r.addedByName) && (
+                    <p className="card-meta">
+                      {[r.vegetarian ? 'צמחוני' : '', r.addedByName ? `הוסיף: ${r.addedByName}` : '']
+                        .filter(Boolean).join(' · ')}
+                    </p>
+                  )}
                 </div>
               </article>
             ))}

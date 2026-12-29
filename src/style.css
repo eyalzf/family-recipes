@@ -21,7 +21,9 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 header {
   position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 12px;
   padding: 12px 0; flex-wrap: wrap;
-  background: linear-gradient(180deg, var(--bg) 82%, transparent);
+  /* Solid: a transparent fade made rows scrolling underneath (category
+     chips) look half-clipped. */
+  background: var(--bg);
 }
 .logo { font-size: 1.3rem; font-weight: 800; background: none; border: none; cursor: pointer; color: var(--brand-dark); padding: 4px 0; }
 .dev-badge { background: var(--danger); color: #fff; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 700; }
@@ -58,7 +60,7 @@ label input[type=checkbox] { width: auto; accent-color: var(--brand); }
 .hero-dots .dot.active { background: #fff; }
 
 /* Sticky search + category chips */
-.search-bar { position: sticky; top: 58px; z-index: 15; padding: 6px 0; background: linear-gradient(180deg, var(--bg) 85%, transparent); }
+.search-bar { position: sticky; top: 58px; z-index: 15; padding: 6px 0 8px; background: var(--bg); }
 .search-bar input { border-radius: 999px; padding: 13px 20px; box-shadow: var(--shadow); border-color: transparent; font-size: 1.02rem; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
 .chip { --chip: var(--brand); border: 1.5px solid var(--chip); color: var(--chip); font-weight: 700; background: var(--surface); }
@@ -70,7 +72,7 @@ label input[type=checkbox] { width: auto; accent-color: var(--brand); }
 
 /* Photo cards */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 18px; }
-.card { background: var(--surface); border-radius: 24px; overflow: hidden; cursor: pointer; box-shadow: var(--card-shadow); transition: transform .18s, box-shadow .18s; }
+.card { background: var(--surface); border-radius: 24px; overflow: hidden; cursor: pointer; box-shadow: var(--card-shadow); transition: transform .18s, box-shadow .18s; display: flex; flex-direction: column; height: 100%; }
 .card:hover { transform: translateY(-3px); box-shadow: var(--shadow); }
 .card-photo { position: relative; height: 185px; background: var(--photo-bg); }
 .card-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -79,12 +81,24 @@ label input[type=checkbox] { width: auto; accent-color: var(--brand); }
 .cat-chip { color: #fff; font-size: .8rem; font-weight: 700; padding: 4px 12px; border-radius: 999px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
 .card-photo .cat-chip { position: absolute; top: 12px; inset-inline-start: 12px; }
 .freeze-badge { position: absolute; bottom: 12px; inset-inline-start: 12px; background: var(--freeze-badge-bg); color: var(--freeze-ink); font-size: .8rem; font-weight: 700; padding: 4px 11px; border-radius: 999px; }
-.card-body { padding: 14px 18px 18px; }
-.card h3 { margin: 0 0 4px; font-size: 1.18rem; }
-.card-body p { margin: 0; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-body { padding: 14px 18px 18px; display: flex; flex-direction: column; flex: 1; }
+.card h3 {
+  margin: 0 0 4px; font-size: 1.18rem; line-height: 1.3;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; min-height: 2.6em;
+}
+.card-body > p.card-desc {
+  margin: 0; color: var(--muted); line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; min-height: 2.9em;
+}
 .demo { background: var(--demo-bg); color: var(--brand-dark); font-size: .68rem; padding: 2px 8px; border-radius: 999px; vertical-align: middle; }
-.tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
-.tags span { background: var(--soft); color: var(--soft-ink); border-radius: 999px; padding: 3px 11px; font-size: .82rem; font-weight: 600; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 12px; }
+.tags span { background: var(--soft); color: var(--soft-ink); border-radius: 999px; padding: 3px 11px; font-size: .82rem; font-weight: 600; white-space: nowrap; }
+.card-meta {
+  margin: 8px 0 0; color: var(--muted); font-size: .8rem; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
 /* Recipe page: dish-themed hero + floating info card */
 .recipe-hero { position: relative; border-radius: 28px; overflow: hidden; box-shadow: var(--shadow); margin-top: 6px; }
@@ -305,8 +319,8 @@ button.danger { border-color: var(--danger); }
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
     scrollbar-width: none; -webkit-overflow-scrolling: touch;
     padding-inline: 2px;
-    mask-image: linear-gradient(to left, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
-    -webkit-mask-image: linear-gradient(to left, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(to left, transparent 0, #000 26px);
+    -webkit-mask-image: linear-gradient(to left, transparent 0, #000 26px);
   }
   .chips::-webkit-scrollbar, .filters::-webkit-scrollbar,
   .variations-bar::-webkit-scrollbar { display: none; }
@@ -350,9 +364,11 @@ button.danger { border-color: var(--danger); }
   .row.actions > *, .modal .row > *, .hero-dots > * { flex: none; }
   /* View-only: always wrap, never scroll */
   .info-card, .tags, .attribution, .recipe-desc, .guidance, .adapt-note,
-  .history li, .card-body p { overflow: visible; }
+  .history li { overflow: visible; }
+  /* Card description stays clamped (Eyal 2026-12-29): overflow:visible here
+     broke the 2-line clamp and spilled text over the badges. */
   .tags { flex-wrap: wrap; }
-  .tags span { white-space: normal; }
+  .tags span { white-space: nowrap; }
 }
 
 /* Shopping dialog (Eyal 2026-12-28): no copy button, floating always-visible
@@ -508,3 +524,19 @@ button.danger-solid:hover { background: #8f1d17; border-color: #8f1d17; color: #
   .pairing-input { font-size: 1.5rem; letter-spacing: .3em; }
 }
 header nav .enter-code { font-weight: 800; min-height: 44px; padding-inline: 18px; }
+
+/* Mobile recipe cards (Eyal 2026-12-29): clamped description, key badges
+   in flow below it wrapping side by side, aligned row heights. */
+@media (max-width: 720px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
+  .card { border-radius: 20px; }
+  .card-body { padding: 12px 13px 14px; }
+  .card h3 { font-size: 1.06rem; }
+  .card-body > p.card-desc { font-size: .92rem; }
+  .tags { gap: 5px; padding-top: 10px; }
+  .tags span { padding: 2px 8px; font-size: .78rem; }
+  .card-meta { font-size: .76rem; margin-top: 7px; }
+  /* Category chips: full row height, never clipped vertically */
+  .chips { padding-block: 5px; margin-top: 4px; }
+  .chips .chip { min-height: 42px; }
+}
