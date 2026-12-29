@@ -479,3 +479,20 @@ button.danger-solid:hover { background: #8f1d17; border-color: #8f1d17; color: #
   .shop-row { height: 78px; }
   .match-new { flex-wrap: wrap; }
 }
+
+/* Device pairing code (Eyal 2026-12-29). */
+.pairing-code {
+  font-size: 2.6rem; font-weight: 900; letter-spacing: .35em; text-align: center;
+  padding: 14px 8px 14px calc(8px + .35em); margin: 10px 0; border-radius: 18px;
+  background: var(--soft); color: var(--brand-dark, var(--ink));
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.pairing-input {
+  text-align: center; font-size: 1.8rem; font-weight: 800; letter-spacing: .4em;
+  padding-inline-start: calc(14px + .4em); font-variant-numeric: tabular-nums;
+}
+@media (max-width: 720px) {
+  .pairing-code { font-size: 2.1rem; letter-spacing: .25em; padding-inline-start: calc(8px + .25em); }
+  .pairing-input { font-size: 1.5rem; letter-spacing: .3em; }
+}
+header nav .enter-code { font-weight: 800; min-height: 44px; padding-inline: 18px; }

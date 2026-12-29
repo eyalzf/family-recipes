@@ -18,6 +18,13 @@ React + Vite + Hono, same pattern as Show Recommender. Free tiers only,
   enrolls the device and consumes the link; a second open lands in the
   anonymous view. Admin generates a new link per additional device; a pending
   unused link is shown on the member detail and can be resent.
+- Additional browsers/PWAs (each has separate storage): a registered member
+  generates a device pairing code in their profile or the family page
+  ("חיבור דפדפן נוסף"): 6 digits, 5 minutes, single-use, one active per
+  member, stored hashed, countdown shown. The anonymous view has a visible
+  "הזנת קוד" button in the header/nav; entering the code enrolls that
+  browser as the member who generated it. Wrong guesses lock redeem after
+  5 failures per subnet (10 globally) for 10 minutes. Pairing is audited.
 - Roles: `editor` and `admin` only (no view role). Edits, adding recipes and
   sending ingredients to OurGroceries require a registered device.
 - Name: admin presets it, member confirms/edits on first login, later the

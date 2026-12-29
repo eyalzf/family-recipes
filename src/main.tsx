@@ -181,6 +181,7 @@ function App() {
   const [history, setHistory] = useState<any[]>([]);
   const [notice, setNotice] = useState('');
   const [inviteState, setInviteState] = useState<any>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
   const [filters, setFilters] = useState({ q: '', category: '', glutenFree: false, vegetarian: false, hasFreeze: false, maxTime: '', addedBy: '' });
   const [heroRecipes, setHeroRecipes] = useState<Recipe[]>([]);
   const [heroIdx, setHeroIdx] = useState(0);
@@ -248,13 +249,18 @@ function App() {
           {member?.role === 'admin' && <button onClick={() => setView('family')}>משפחה</button>}
           {member
             ? <button onClick={() => setView('profile')}>{member.name}</button>
-            : <span className="anon">צפייה אנונימית</span>}
+            : <><span className="anon">צפייה אנונימית</span>
+                <button className="primary enter-code" onClick={() => setPairingOpen(true)}>הזנת קוד</button></>}
         </nav>
       </header>
       {notice && <div className="notice" onClick={() => setNotice('')}>{notice}</div>}
       {inviteState && (
         <InviteModal state={inviteState} close={() => { setInviteState(null); window.history.replaceState(null, '', '/'); }}
           onDone={(m: Member) => { setMember(m); setInviteState(null); window.history.replaceState(null, '', '/'); setNotice(`ברוך הבא, ${m.name}`); }} />
+      )}
+      {pairingOpen && !member && (
+        <PairingModal close={() => setPairingOpen(false)}
+          onDone={(m: Member) => { setMember(m); setPairingOpen(false); setNotice(`מחובר כ${m.name}`); }} />
       )}
       {view === 'list' && (
         <main>
@@ -355,7 +361,8 @@ function InviteModal({ state, close, onDone }: any) {
   if (state.used) return (
     <div className="modal-bg"><div className="modal">
       <h2>הקישור כבר נוצל</h2>
-      <p>קישורי הזמנה הם חד-פעמיים. אפשר להמשיך לצפות במתכונים כאורח, ולבקש מהמנהל קישור חדש למכשיר הזה.</p>
+      <p>קישורי הזמנה הם חד-פעמיים. אפשר להמשיך לצפות במתכונים כאורח, לחבר את הדפדפן הזה
+        עם קוד חיבור מהדפדפן הרשום (״הזנת קוד״ למעלה), או לבקש מהמנהל קישור חדש.</p>
       <button className="primary" onClick={close}>המשך לצפייה</button>
     </div></div>
   );
@@ -374,6 +381,77 @@ function InviteModal({ state, close, onDone }: any) {
       {err && <p className="err">{err}</p>}
       <div className="row"><button className="primary" onClick={confirm}>אישור והצטרפות</button>
       <button onClick={close}>לא עכשיו</button></div>
+    </div></div>
+  );
+}
+
+/* Device pairing: registered browser shows a 6-digit code, the new
+   browser enters it under "הזנת קוד" and enrolls as the same member. */
+function PairingCodePanel({ setNotice }: any) {
+  const [code, setCode] = useState('');
+  const [expiresAt, setExpiresAt] = useState(0);
+  const [left, setLeft] = useState(0);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!expiresAt) return;
+    const tick = () => setLeft(Math.max(0, Math.round((expiresAt - Date.now()) / 1000)));
+    tick();
+    const t = setInterval(tick, 500);
+    return () => clearInterval(t);
+  }, [expiresAt]);
+  const generate = async () => {
+    setBusy(true);
+    try {
+      const j = await api('/api/pairing/code', { method: 'POST' });
+      setCode(j.code); setExpiresAt(Date.parse(j.expiresAt));
+    } catch (e: any) { setNotice(e.message); }
+    setBusy(false);
+  };
+  const mm = String(Math.floor(left / 60)); const ss = String(left % 60).padStart(2, '0');
+  return (
+    <section className="panel">
+      <h2>חיבור דפדפן נוסף</h2>
+      <p className="muted">קוד חד-פעמי ל-5 דקות. בדפדפן החדש לוחצים ״הזנת קוד״ ומקלידים אותו.
+        יצירת קוד חדש מבטלת את הקודם.</p>
+      {code && left > 0 ? <>
+        <div className="pairing-code" dir="ltr" aria-label={`קוד חיבור ${code}`}>{code}</div>
+        <p className="muted">הקוד תקף עוד {mm}:{ss}</p>
+      </> : code ? <p className="err">הקוד פג תוקף. אפשר ליצור קוד חדש.</p> : null}
+      <button className="primary" disabled={busy} onClick={generate}>
+        {code ? 'יצירת קוד חדש' : 'יצירת קוד חיבור'}</button>
+    </section>
+  );
+}
+
+function PairingModal({ close, onDone }: any) {
+  const [code, setCode] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const confirm = async () => {
+    setBusy(true); setErr('');
+    try {
+      const j = await api('/api/pairing/redeem', { method: 'POST',
+        body: JSON.stringify({ code, deviceLabel: navigator.userAgent.slice(0, 60) }) });
+      localStorage.setItem('fr_device_token', j.deviceToken); onDone(j.member);
+    } catch (e: any) {
+      setErr(e.message || 'הקוד שגוי. בדקו את הספרות ונסו שוב.');
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="modal-bg"><div className="modal">
+      <h2>הזנת קוד</h2>
+      <p>הקלידו את קוד החיבור בן 6 הספרות שנוצר בדפדפן הרשום שלכם
+        (בפרופיל או בעמוד המשפחה, ״חיבור דפדפן נוסף״).</p>
+      <input className="pairing-input" dir="ltr" inputMode="numeric" autoComplete="one-time-code"
+        placeholder="000000" maxLength={6} autoFocus value={code}
+        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+        onKeyDown={(e) => { if (e.key === 'Enter' && code.length === 6) confirm(); }} />
+      {err && <p className="err">{err}</p>}
+      <div className="row">
+        <button className="primary" disabled={busy || code.length !== 6} onClick={confirm}>חיבור</button>
+        <button onClick={close}>ביטול</button>
+      </div>
     </div></div>
   );
 }
@@ -955,6 +1033,7 @@ function FamilyView({ member, setNotice }: any) {
           + הוספת חבר</button>
       </div>
       <p className="muted">העמוד הזה גלוי למנהלים בלבד.</p>
+      <PairingCodePanel setNotice={setNotice} />
       <section className="panel">
         <div className="table-wrap">
           <table className="members-table">
@@ -1139,6 +1218,7 @@ function ProfileView({ member, setMember, setNotice }: any) {
         <button onClick={() => { localStorage.removeItem('fr_device_token'); location.reload(); }}>ניתוק המכשיר</button>
       </div>
       <p className="muted">הרשאה: {member.role === 'admin' ? 'מנהל' : 'עורך'}</p>
+      <PairingCodePanel setNotice={setNotice} />
     </main>
   );
 }

@@ -130,6 +130,104 @@ app.post('/api/invite/consume', async (c) => {
   return c.json({ deviceToken, member: m });
 });
 
+// ---- device pairing codes: enroll another browser as yourself ----
+// A registered member generates a 6-digit code (5 min, single-use, one
+// active per member, stored hashed with APP_SECRET as salt). The anonymous
+// browser redeems it and becomes a registered device for that member.
+// Wrong guesses are rate-limited per IP: 5 failures lock redeem for 10 min.
+const PAIRING_TTL_MS = 5 * 60 * 1000;
+const PAIRING_MAX_FAILURES = 5;
+const PAIRING_LOCK_MS = 10 * 60 * 1000;
+const pairingHash = (env: Env, code: string) => sha256(`${env.APP_SECRET}:pairing:${code}`);
+app.post('/api/pairing/code', async (c) => {
+  const m = requireMember(c);
+  if (!m || c.get('via') !== 'device') return c.json({ error: 'unauthorized' }, 401);
+  // new code replaces any previous active one for this member
+  await c.env.DB.prepare("UPDATE pairing_codes SET status='revoked' WHERE member_id=? AND status='pending'")
+    .bind(m.id).run();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1000000;
+    const code = String(n).padStart(6, '0');
+    const hash = await pairingHash(c.env, code);
+    // avoid colliding with another member's active code
+    const clash = await c.env.DB.prepare(
+      "SELECT id FROM pairing_codes WHERE code_hash=? AND status='pending' AND expires_at>?")
+      .bind(hash, now()).first<any>();
+    if (clash) continue;
+    const expiresAt = new Date(Date.now() + PAIRING_TTL_MS).toISOString();
+    await c.env.DB.prepare(
+      'INSERT INTO pairing_codes(id,member_id,code_hash,status,expires_at,created_at) VALUES(?,?,?,?,?,?)')
+      .bind(uid(), m.id, hash, 'pending', expiresAt, now()).run();
+    await audit(c.env, null, m.id, 'pairing_code_created', `${m.name} יצר/ה קוד חיבור למכשיר נוסף`);
+    return c.json({ code, expiresAt, ttlSeconds: PAIRING_TTL_MS / 1000 });
+  }
+  return c.json({ error: 'pairing_unavailable', message: 'לא הצלחנו ליצור קוד, נסו שוב' }, 500);
+});
+app.post('/api/pairing/redeem', async (c) => {
+  const { code, deviceLabel } = await c.req.json().catch(() => ({}));
+  const clean = String(code || '').replace(/\D/g, '');
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+  // Key by subnet (/24 v4, /64 v6): egress pools and IPv6 privacy addresses
+  // rotate the full address per connection, which would defeat per-IP limits.
+  const ipKey = ip.includes(':') ? ip.split(':').slice(0, 4).join(':')
+    : ip.split('.').slice(0, 3).join('.');
+  const ipHash = await sha256(`${c.env.APP_SECRET}:pairing-ip:${ipKey}`);
+  // Global backstop: rotating egress pools defeat per-IP limits entirely,
+  // and this is a family app, so 10 wrong guesses in 10 min from anywhere
+  // lock redeem briefly. A 6-digit code then cannot be brute-forced.
+  const globalHash = await sha256(`${c.env.APP_SECRET}:pairing-ip:global`);
+  const rates = (await c.env.DB.prepare('SELECT * FROM pairing_rate WHERE ip_hash IN (?,?)')
+    .bind(ipHash, globalHash).all<any>()).results;
+  const rate = rates.find((r) => r.ip_hash === ipHash);
+  const globalRate = rates.find((r) => r.ip_hash === globalHash);
+  if ([rate, globalRate].some((r) => r?.locked_until && Date.parse(r.locked_until) > Date.now()))
+    return c.json({ error: 'pairing_locked', message: 'יותר מדי ניסיונות שגויים. נסו שוב בעוד כמה דקות.' }, 429);
+  const bump = async (hash: string, cur: any, max: number) => {
+    const windowFresh = !cur || Date.now() - Date.parse(cur.window_start) > PAIRING_LOCK_MS;
+    const failures = windowFresh ? 1 : (cur.failures || 0) + 1;
+    const lockedUntil = failures >= max
+      ? new Date(Date.now() + PAIRING_LOCK_MS).toISOString() : null;
+    await c.env.DB.prepare(
+      'INSERT INTO pairing_rate(ip_hash,failures,window_start,locked_until) VALUES(?,?,?,?) ' +
+      'ON CONFLICT(ip_hash) DO UPDATE SET failures=excluded.failures, window_start=excluded.window_start, locked_until=excluded.locked_until')
+      .bind(hash, failures, windowFresh ? now() : cur.window_start, lockedUntil).run();
+    return lockedUntil;
+  };
+  const fail = async () => {
+    const lockedUntil = await bump(ipHash, rate, PAIRING_MAX_FAILURES)
+      || await bump(globalHash, globalRate, PAIRING_MAX_FAILURES * 2);
+    if (lockedUntil) {
+      await audit(c.env, null, null, 'pairing_locked', 'ניסיונות חיבור שגויים חוזרים נחסמו זמנית');
+      return c.json({ error: 'pairing_locked', message: 'יותר מדי ניסיונות שגויים. נסו שוב בעוד כמה דקות.' }, 429);
+    }
+    return c.json({ error: 'pairing_invalid', message: 'הקוד שגוי. בדקו את הספרות ונסו שוב.' }, 401);
+  };
+  if (clean.length !== 6) return fail();
+  const row = await c.env.DB.prepare('SELECT * FROM pairing_codes WHERE code_hash=? ORDER BY created_at DESC')
+    .bind(await pairingHash(c.env, clean)).first<any>();
+  if (!row) return fail();
+  if (row.status === 'consumed' || row.status === 'revoked')
+    return c.json({ error: 'pairing_used', message: 'הקוד כבר נוצל. צרו קוד חדש במכשיר הרשום.' }, 410);
+  if (row.status === 'expired' || Date.parse(row.expires_at) <= Date.now()) {
+    await c.env.DB.prepare("UPDATE pairing_codes SET status='expired' WHERE id=? AND status='pending'")
+      .bind(row.id).run();
+    return c.json({ error: 'pairing_expired', message: 'הקוד פג תוקף. צרו קוד חדש במכשיר הרשום.' }, 410);
+  }
+  // consume atomically: only succeeds if still pending and unexpired
+  const upd = await c.env.DB.prepare(
+    "UPDATE pairing_codes SET status='consumed', consumed_at=? WHERE id=? AND status='pending' AND expires_at>?")
+    .bind(now(), row.id, now()).run();
+  if (!upd.meta.changes)
+    return c.json({ error: 'pairing_used', message: 'הקוד כבר נוצל. צרו קוד חדש במכשיר הרשום.' }, 410);
+  const deviceToken = randToken();
+  await c.env.DB.prepare('INSERT INTO devices(id,member_id,token_hash,label,created_at,last_seen_at) VALUES(?,?,?,?,?,?)')
+    .bind(uid(), row.member_id, await sha256(deviceToken), deviceLabel || null, now(), now()).run();
+  await c.env.DB.prepare('DELETE FROM pairing_rate WHERE ip_hash=?').bind(ipHash).run();
+  const m = await c.env.DB.prepare('SELECT id,name,role FROM members WHERE id=?').bind(row.member_id).first<Member>();
+  await audit(c.env, null, row.member_id, 'device_paired', `${m?.name} חיבר/ה דפדפן נוסף עם קוד חיבור`);
+  return c.json({ deviceToken, member: m });
+});
+
 // ---- recipes ----
 type RecipeData = any;
 // Purchase relevance (Eyal 2026-12-28): the shopping sheet shows only numeric
@@ -797,6 +895,7 @@ app.delete('/api/admin/members/:id', async (c) => {
   await c.env.DB.prepare('UPDATE recipes SET added_by_name=COALESCE(added_by_name,?), added_by=NULL WHERE added_by=?')
     .bind(target.name, target.id).run();
   await c.env.DB.prepare('DELETE FROM devices WHERE member_id=?').bind(target.id).run();
+  await c.env.DB.prepare('DELETE FROM pairing_codes WHERE member_id=?').bind(target.id).run();
   await c.env.DB.prepare('DELETE FROM invites WHERE member_id=?').bind(target.id).run();
   await c.env.DB.prepare('DELETE FROM api_tokens WHERE member_id=?').bind(target.id).run();
   await c.env.DB.prepare('DELETE FROM members WHERE id=?').bind(target.id).run();
