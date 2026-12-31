@@ -540,7 +540,10 @@ function recipeSharePayload(recipe: Recipe): { title: string; text: string; url:
     ...(recipe.vegetarian ? ['צמחוני'] : []),
   ].join(' · ');
   const url = `${location.origin}/recipe/${encodeURIComponent(recipe.id)}`;
-  const lines = [clampText(recipe.description), meta, url].filter(Boolean);
+  /* The URL travels only in the share payload's url field; putting it in
+     text too made share targets (WhatsApp/iOS) append it a second time.
+     The clipboard fallback appends it once, on its own line. */
+  const lines = [clampText(recipe.description), meta].filter(Boolean);
   return {
     title: recipe.title,
     text: lines.join('\n'),
@@ -591,7 +594,7 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
         // Any other share failure falls through to the clipboard.
       }
     }
-    const copied = await copyText(payload.text);
+    const copied = await copyText(`${payload.text}\n${payload.url}`);
     setShareMsg(copied
       ? { kind: 'ok', text: 'הקישור למתכון הועתק. אפשר להדביק אותו בכל צ׳אט או מייל.' }
       : { kind: 'err', text: `לא הצלחנו להעתיק. הקישור למתכון: ${payload.url}` });
