@@ -509,18 +509,82 @@ function PairingModal({ close, onDone }: any) {
   );
 }
 
+/* Link sharing (external users): native share sheet where available,
+   clipboard fallback otherwise. Shared text: recipe name, short
+   description, servings/time/dietary meta; the deep link rides in the
+   share payload's url field (appended in the clipboard fallback).
+   The URL is built from origin+path only, so an invite query string in
+   the current address can never leak into a shared link. */
+function clampText(s: string, max = 140): string {
+  const clean = (s || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max);
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd() + '…';
+}
+function recipeSharePayload(recipe: Recipe): { title: string; text: string; url: string } {
+  const meta = [
+    `${recipe.servings} ${recipe.servingsUnit}`,
+    ...(recipe.prepMinutes ? [`${recipe.prepMinutes} דקות`] : []),
+    ...(recipe.glutenFree ? ['ללא גלוטן'] : []),
+    ...(recipe.vegetarian ? ['צמחוני'] : []),
+  ].join(' · ');
+  const lines = [recipe.title, clampText(recipe.description), meta].filter(Boolean);
+  return {
+    title: recipe.title,
+    text: lines.join('\n'),
+    url: `${location.origin}${location.pathname}#/recipe/${encodeURIComponent(recipe.id)}`,
+  };
+}
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
 function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice, onDeleted }: any) {
   const [servings, setServings] = useState(recipe.servings);
   const [adaptIdx, setAdaptIdx] = useState(-1);
   const [freezeMode, setFreezeMode] = useState(recipe.freeze?.mode === 'planned');
   const [freezeOpen, setFreezeOpen] = useState(recipe.freeze?.mode === 'planned');
   const [shopping, setShopping] = useState(false);
+  const [shareMsg, setShareMsg] = useState<{ kind: 'err' | 'ok'; text: string } | null>(null);
   const [shopMsg, setShopMsg] = useState<{ kind: 'err' | 'ok'; text: string } | null>(null);
   const shopMsgRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (shopMsg) shopMsgRef.current?.scrollIntoView({ block: 'nearest' }); }, [shopMsg]);
   useEffect(() => { setServings(recipe.servings); setAdaptIdx(-1);
     setFreezeMode(recipe.freeze?.mode === 'planned');
-    setFreezeOpen(recipe.freeze?.mode === 'planned'); setShopMsg(null); }, [recipe.id]);
+    setFreezeOpen(recipe.freeze?.mode === 'planned'); setShopMsg(null); setShareMsg(null); }, [recipe.id]);
+  const shareRecipe = async () => {
+    const payload = recipeSharePayload(recipe);
+    setShareMsg(null);
+    if (typeof navigator.share === 'function' &&
+        (typeof navigator.canShare !== 'function' || navigator.canShare(payload))) {
+      try {
+        await navigator.share(payload);
+        return;
+      } catch (e: any) {
+        if (e?.name === 'AbortError') return; // user dismissed the share sheet
+        // Any other share failure falls through to the clipboard.
+      }
+    }
+    const copied = await copyText(`${payload.text}\n${payload.url}`);
+    setShareMsg(copied
+      ? { kind: 'ok', text: 'הקישור למתכון הועתק. אפשר להדביק אותו בכל צ׳אט או מייל.' }
+      : { kind: 'err', text: `לא הצלחנו להעתיק. הקישור למתכון: ${payload.url}` });
+  };
   const factor = servings / recipe.servings;
   const adaptation = adaptIdx >= 0 ? recipe.adaptations?.[adaptIdx] : null;
   const changeFor = (ing: Ingredient) => adaptation?.changes?.find((ch: any) =>
@@ -545,9 +609,23 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
   ];
   return (
     <main className="recipe">
-      <button className="back-btn" onClick={onBack} aria-label="חזרה לרשימת המתכונים">
-        <span className="back-arrow" aria-hidden="true">→</span> חזרה למתכונים
-      </button>
+      <div className="recipe-topbar">
+        <button className="back-btn" onClick={onBack} aria-label="חזרה לרשימת המתכונים">
+          <span className="back-arrow" aria-hidden="true">→</span> חזרה למתכונים
+        </button>
+        <button className="share-btn" onClick={shareRecipe}
+          aria-label={`שיתוף המתכון ${recipe.title}`}>
+          <svg className="share-icon" viewBox="0 0 24 24" width="18" height="18" fill="none"
+            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+            aria-hidden="true">
+            <path d="M12 3v12" /><path d="m7 8 5-5 5 5" />
+            <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+          </svg>
+          שיתוף
+        </button>
+      </div>
+      {shareMsg && <p className={shareMsg.kind === 'err' ? 'share-feedback err-box' : 'share-feedback ok-box'}
+        role={shareMsg.kind === 'err' ? 'alert' : 'status'}>{shareMsg.text}</p>}
       <section className="recipe-hero">
         {recipe.images?.[0]
           ? <img src={`/api/images/${recipe.images[0]}`} alt={recipe.title} />

@@ -73,6 +73,17 @@ safe. Freeze-planned recipes are marked and switch between freeze mode
 (how to freeze, serve from frozen, storage duration, freeze supplies in the
 shopping sheet) and immediate serving. No favorites.
 
+Sharing (dev first, Eyal 2026-12-31): a שיתוף button at the top of the
+recipe screen, next to the back button, visible to anonymous and
+registered viewers alike. It shares a link via the device share sheet
+(`navigator.share` with title/text/url); where that is unavailable it
+copies the text + link to the clipboard and confirms below the button.
+Shared text is the recipe name, a short clamped description, and a meta
+line (servings · prep time · ללא גלוטן / צמחוני when relevant); the URL
+is the `#/recipe/<id>` deep link, which opens anonymously. The link is
+built from origin+path only, so an invite query string never leaks into
+a shared link.
+
 ## OurGroceries
 
 Per-recipe shopping sheet with editable ingredients. Purchase relevance

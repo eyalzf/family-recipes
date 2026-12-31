@@ -183,8 +183,12 @@ footer { text-align: center; color: var(--muted); margin-top: 40px; font-size: .
 }
 
 /* Recipe page layout fixes */
-.back-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; margin: 4px 0 12px; }
+.recipe-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; margin: 4px 0 12px; }
+.back-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; min-height: 44px; }
 .back-arrow { font-size: 1.05rem; line-height: 1; }
+.share-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; min-height: 44px; color: var(--brand-dark); }
+.share-icon { flex: none; }
+.share-feedback { margin: 0 0 12px; font-weight: 600; overflow-wrap: anywhere; }
 .info-card { align-items: center; }
 .info-item { display: inline-flex; align-items: center; gap: 6px; line-height: 1.25; min-height: 24px; }
 .info-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; font-size: 1rem; line-height: 1; flex: none; }
