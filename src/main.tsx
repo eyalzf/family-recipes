@@ -540,10 +540,10 @@ function recipeSharePayload(recipe: Recipe): { title: string; text: string; url:
     ...(recipe.vegetarian ? ['צמחוני'] : []),
   ].join(' · ');
   const url = `${location.origin}/recipe/${encodeURIComponent(recipe.id)}`;
-  /* The URL travels only in the share payload's url field; putting it in
-     text too made share targets (WhatsApp/iOS) append it a second time.
-     The clipboard fallback appends it once, on its own line. */
-  const lines = [clampText(recipe.description), meta].filter(Boolean);
+  /* The URL goes in text on its own last line and the share payload omits
+     the url field: with both, WhatsApp appended the link a second time,
+     and with url alone it appended it inline after the meta line. */
+  const lines = [clampText(recipe.description), meta, url].filter(Boolean);
   return {
     title: recipe.title,
     text: lines.join('\n'),
@@ -584,17 +584,18 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
   const shareRecipe = async () => {
     const payload = recipeSharePayload(recipe);
     setShareMsg(null);
+    const shareData = { title: payload.title, text: payload.text };
     if (typeof navigator.share === 'function' &&
-        (typeof navigator.canShare !== 'function' || navigator.canShare(payload))) {
+        (typeof navigator.canShare !== 'function' || navigator.canShare(shareData))) {
       try {
-        await navigator.share(payload);
+        await navigator.share(shareData);
         return;
       } catch (e: any) {
         if (e?.name === 'AbortError') return; // user dismissed the share sheet
         // Any other share failure falls through to the clipboard.
       }
     }
-    const copied = await copyText(`${payload.text}\n${payload.url}`);
+    const copied = await copyText(payload.text);
     setShareMsg(copied
       ? { kind: 'ok', text: 'הקישור למתכון הועתק. אפשר להדביק אותו בכל צ׳אט או מייל.' }
       : { kind: 'err', text: `לא הצלחנו להעתיק. הקישור למתכון: ${payload.url}` });
