@@ -131,9 +131,9 @@ is the app origin. Header:
 - `GET /api/recipes?q=&category=&glutenFree=1&vegetarian=1&hasFreeze=1&maxTime=&addedBy=`
 - `GET /api/recipes/:id` (includes change history)
 - `POST /api/recipes` — create. A visual is mandatory (see Images below):
-  pass `imageBase64` + `imageContentType` + `imageAttribution`, or
-  `generatedVisual: true` for the generated fallback card; otherwise the
-  API returns `400 image_required`. Body fields: `title, category, description,
+  pass `imageBase64` (JPEG/PNG/WebP) + `imageContentType` +
+  `imageAttribution`; otherwise the API returns `400 image_required`.
+  A generated gradient card does not count as an image. Body fields: `title, category, description,
   prepMinutes, servings, servingsUnit, glutenFree, vegetarian,
   ingredients[{name,quantity,unit,note,glutenFreeRequired,
   purchaseQty,purchaseUnit}] (purchaseQty: numeric buyable amount, or
@@ -159,11 +159,11 @@ person's Muse happens separately with their own token.
 
 ## Images and storage caps
 
-Every recipe MUST have a visual; nothing ships imageless. Enforcement:
-`POST /api/recipes` requires `imageBase64` (photo) or an explicit
-`generatedVisual: true` (server-generated warm gradient card with the dish
-title, stored in R2 as SVG), and an edit cannot leave a recipe imageless.
-The manual add/edit form requires a photo or the generated-visual checkbox.
+Every recipe MUST have a real dish photo; nothing ships imageless and a
+generated gradient card does not count (Eyal, 2026-12-31, after two
+Lucy-uploaded recipes used the old fallback). Enforcement:
+`POST /api/recipes` requires `imageBase64` (JPEG/PNG/WebP), an edit cannot
+leave a recipe imageless, and the manual add form requires a photo.
 
 Muse upload pipeline, in order:
 1. Source photo from the link/photo the user gave Muse, uploaded through
@@ -172,8 +172,8 @@ Muse upload pipeline, in order:
    Pexels manual download; Unsplash API hotlinking conflicts with R2),
    uploaded with `imageAttribution {source, photographer, pageUrl, license}`,
    which the recipe page displays as a credit line.
-3. Otherwise a Muse-generated dish image uploaded the same way, or as a
-   last resort `generatedVisual: true`.
+3. Otherwise a Muse-generated dish image uploaded the same way. There is
+   no imageless or gradient-card fallback.
 
 Demo recipes were backfilled with curated Pexels photos (attribution stored
 per recipe) by `scripts/backfill-demo-images.py` (idempotent, dev only).

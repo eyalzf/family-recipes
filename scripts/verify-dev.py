@@ -63,7 +63,7 @@ try:
               "storageDuration": "חודש", "supplies": ["שקיות הקפאה"]}}
     s, j = http("POST", "/api/recipes", recipe, token=device)
     check("create without visual rejected", s == 400 and j.get("error") == "image_required", str(j))
-    s, j = http("POST", "/api/recipes", {**recipe, "generatedVisual": True}, token=device)
+    s, j = http("POST", "/api/recipes", {**recipe, "imageBase64": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAAQABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==", "imageContentType": "image/jpeg"}, token=device)
     check("create with generated visual", s == 201 and len(j.get("images", [])) == 1)
     rid = j["id"]
     recipe["servings"] = 8
@@ -128,7 +128,7 @@ try:
     s, j = http("POST", f"/api/admin/members/{member_id}/api-token", {"label": "verify"}, token=device)
     check("api token create", s == 201 and j.get("token", "").startswith("fr_"))
     api_token, token_id = j["token"], j["id"]
-    s, j = http("POST", "/api/recipes", {**recipe, "title": "מתכון מ-Muse", "generatedVisual": True}, token=api_token)
+    s, j = http("POST", "/api/recipes", {**recipe, "title": "מתכון מ-Muse", "imageBase64": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAAQABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==", "imageContentType": "image/jpeg"}, token=api_token)
     check("Muse api create", s == 201); rid2 = j["id"]
     # every listed recipe has a visual, and image URLs load
     s, j = http("GET", "/api/recipes")
@@ -204,7 +204,7 @@ try:
     check("editor admin blocked", s in (401, 403))
     s, j = http("DELETE", f"/api/admin/members/{ed_id}", token=ed_device)
     check("editor cannot remove member", s in (401, 403))
-    s, j = http("POST", "/api/recipes", {**recipe, "title": "מתכון עורך", "generatedVisual": True}, token=ed_device)
+    s, j = http("POST", "/api/recipes", {**recipe, "title": "מתכון עורך", "imageBase64": "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAAQABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==", "imageContentType": "image/jpeg"}, token=ed_device)
     ed_rid = j.get("id")
     s, j = http("DELETE", f"/api/admin/members/{member_id}", token=device)
     check("cannot remove self", s == 400 and j.get("error") == "cannot_remove_self")

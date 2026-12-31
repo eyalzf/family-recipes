@@ -361,20 +361,6 @@ function sanitizeAttribution(a: any): any {
     pageUrl: clean(a.pageUrl), license: clean(a.license) };
   return out.source || out.photographer || out.pageUrl ? out : null;
 }
-const escXml = (s: string) => s.replace(/[<>&"']/g, (ch) =>
-  ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' } as any)[ch]);
-// Generated fallback visual: warm gradient card with the dish title, so a
-// recipe can never ship imageless when no photo is available yet.
-function generatedVisualSvg(title: string, category: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">` +
-    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
-    `<stop offset="0" stop-color="#f6c177"/><stop offset=".55" stop-color="#e07a3f"/><stop offset="1" stop-color="#9a3b26"/>` +
-    `</linearGradient></defs><rect width="1200" height="800" fill="url(#g)"/>` +
-    `<circle cx="1020" cy="120" r="260" fill="#ffffff" opacity=".14"/><circle cx="140" cy="700" r="300" fill="#ffffff" opacity=".10"/>` +
-    `<text x="600" y="380" font-size="150" text-anchor="middle">🍲</text>` +
-    `<text x="600" y="520" font-family="sans-serif" font-size="64" font-weight="bold" fill="#fff7ec" text-anchor="middle">${escXml(title)}</text>` +
-    `<text x="600" y="600" font-family="sans-serif" font-size="36" fill="#ffe3c2" text-anchor="middle">${escXml(category)}</text></svg>`;
-}
 async function storeImage(env: Env, recipeId: string, bytes: Uint8Array, contentType: string): Promise<string> {
   if (bytes.byteLength > MAX_IMAGE_BYTES) throw Object.assign(new Error('image_too_large'), { status: 400 });
   const total = await env.DB.prepare('SELECT COALESCE(SUM(size_bytes),0) AS s FROM images').first<any>();
@@ -417,7 +403,7 @@ function decodeImageBody(body: any): { bytes: Uint8Array; contentType: string } 
   return { bytes, contentType: body.imageContentType || 'image/jpeg' };
 }
 const IMAGE_REQUIRED = { error: 'image_required',
-  message: 'כל מתכון חייב תמונה: צרפו תמונה, או בחרו במפורש בתמונה מג׳ונרטת (generatedVisual)' };
+  message: 'כל מתכון חייב תמונה אמיתית של המנה: צרפו תמונה (imageBase64)' };
 const FIELD_LABELS: Record<string, string> = {
   title: 'שם', category: 'קטגוריה', description: 'תיאור', prepMinutes: 'זמן הכנה', servings: 'מנות',
   servingsUnit: 'יחידת מנות', glutenFree: 'ללא גלוטן', vegetarian: 'צמחוני', ingredients: 'מרכיבים',
@@ -476,16 +462,15 @@ app.post('/api/recipes', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const data = normalizeRecipe(body);
   if (!data.title) return c.json({ error: 'title_required' }, 400);
-  // Mandatory visual: a photo (imageBase64) or an explicit generated fallback.
+  // Mandatory visual: a real dish photo (imageBase64). The old generated
+  // gradient card no longer counts as an image (Eyal, 2026-12-31).
   let image: { bytes: Uint8Array; contentType: string } | null = null;
   try { image = decodeImageBody(body); } catch { return c.json({ error: 'image_invalid' }, 400); }
-  if (!image && body.generatedVisual !== true) return c.json(IMAGE_REQUIRED, 400);
-  if (image && image.bytes.byteLength > MAX_IMAGE_BYTES)
+  if (!image) return c.json(IMAGE_REQUIRED, 400);
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.contentType))
+    return c.json({ error: 'image_invalid', message: 'התמונה חייבת להיות JPEG, PNG או WebP' }, 400);
+  if (image.bytes.byteLength > MAX_IMAGE_BYTES)
     return c.json({ error: 'image_too_large', message: 'התמונה גדולה מדי אחרי דחיסה' }, 400);
-  if (!image) {
-    image = { bytes: new TextEncoder().encode(generatedVisualSvg(data.title, data.category)), contentType: 'image/svg+xml' };
-    data.imageAttribution = { source: 'generated', photographer: '', pageUrl: '', license: '' };
-  }
   data.images = [];
   const id = await insertRecipe(c.env, data, m.id, 0, m.name);
   try {
@@ -512,6 +497,8 @@ app.put('/api/recipes/:id', async (c) => {
   try { image = decodeImageBody(body); } catch { return c.json({ error: 'image_invalid' }, 400); }
   // replaceImage: the uploaded photo replaces the primary image; the old
   // primary's R2 object + row are deleted once the edit is saved.
+  if (image && !['image/jpeg', 'image/png', 'image/webp'].includes(image.contentType))
+    return c.json({ error: 'image_invalid', message: 'התמונה חייבת להיות JPEG, PNG או WebP' }, 400);
   const replacedKey: string | null =
     image && body.replaceImage === true && data.images.length ? data.images[0] : null;
   if (image) {
@@ -523,11 +510,7 @@ app.put('/api/recipes/:id', async (c) => {
     } catch (e: any) { return c.json({ error: e.message || 'image_store_failed' }, e.status || 500); }
   } else if (!data.images.length) {
     // An edit may not leave a recipe imageless either.
-    if (body.generatedVisual !== true) return c.json(IMAGE_REQUIRED, 400);
-    const svg = new TextEncoder().encode(generatedVisualSvg(data.title, data.category));
-    try { data.images = [await storeImage(c.env, r.id, svg, 'image/svg+xml')]; }
-    catch (e: any) { return c.json({ error: e.message || 'image_store_failed' }, e.status || 500); }
-    data.imageAttribution = { source: 'generated', photographer: '', pageUrl: '', license: '' };
+    return c.json(IMAGE_REQUIRED, 400);
   }
   await c.env.DB.prepare(`UPDATE recipes SET title=?,category=?,gluten_free=?,vegetarian=?,prep_minutes=?,has_freeze=?,data=?,updated_at=? WHERE id=?`)
     .bind(data.title, data.category, data.glutenFree ? 1 : 0, data.vegetarian ? 1 : 0, data.prepMinutes,
@@ -571,6 +554,8 @@ app.post('/api/recipes/:id/images', async (c) => {
   let bytes: Uint8Array;
   try { bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0)); }
   catch { return c.json({ error: 'image_invalid' }, 400); }
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType || 'image/jpeg'))
+    return c.json({ error: 'image_invalid', message: 'התמונה חייבת להיות JPEG, PNG או WebP' }, 400);
   if (bytes.byteLength > MAX_IMAGE_BYTES) return c.json({ error: 'image_too_large', message: 'התמונה גדולה מדי אחרי דחיסה' }, 400);
   let key: string;
   try { key = await storeImage(c.env, r.id, bytes, contentType || 'image/jpeg'); }

@@ -941,7 +941,6 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
   const [err, setErr] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState('');
-  const [generatedVisual, setGeneratedVisual] = useState(false);
   const hasVisual = !!(initial?.images?.length);
   const set = (k: string, v: any) => setF({ ...f, [k]: v });
   const setFreeze = (k: string, v: any) => setF({ ...f, freeze: { ...f.freeze, [k]: v } });
@@ -962,8 +961,8 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
           const [replacement, reason] = (rest || '').split('::').map((s) => s.trim());
           return { ingredient, replacement: replacement || '', reason: reason || '' }; }) };
     }) : [];
-    if (!hasVisual && !photo && !generatedVisual) {
-      setErr('כל מתכון חייב תמונה: צרפו תמונה של המנה, או סמנו שימוש בתמונה מג׳ונרטת.');
+    if (!hasVisual && !photo) {
+      setErr('כל מתכון חייב תמונה: צרפו תמונה של המנה.');
       return;
     }
     const body: any = { title: f.title, category: f.category, description: f.description,
@@ -971,7 +970,7 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
       glutenFree: f.glutenFree, vegetarian: f.vegetarian, ingredients,
       steps: f.stepsText.split('\n').filter(Boolean), scalingGuidance: f.scalingGuidance, adaptations,
       freeze: { ...f.freeze, supplies: f.freezeSupplies.split(',').map((s: string) => s.trim()).filter(Boolean) },
-      sourceUrl: f.sourceUrl || '', generatedVisual };
+      sourceUrl: f.sourceUrl || '' };
     if (photo) {
       const { base64, contentType } = await compressToBase64(photo);
       body.imageBase64 = base64; body.imageContentType = contentType;
@@ -1005,15 +1004,7 @@ function RecipeForm({ initial, onCancel, onSaved }: any) {
           <input type="file" accept="image/*" hidden onChange={(e) => {
             const file = e.target.files?.[0] || null;
             setPhoto(file); setPhotoPreview(file ? URL.createObjectURL(file) : '');
-            if (file) setGeneratedVisual(false);
           }} /></label>
-        {!hasVisual && !photo && (
-          <label className="generated-check">
-            <input type="checkbox" checked={generatedVisual}
-              onChange={(e) => setGeneratedVisual(e.target.checked)} />
-            אין לי תמונה, להשתמש בתמונה מג׳ונרטת עם שם המנה
-          </label>
-        )}
       </div>
       <div className="row">
         <label><input type="checkbox" checked={f.glutenFree} onChange={(e) => set('glutenFree', e.target.checked)} /> ללא גלוטן</label>
