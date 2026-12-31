@@ -78,11 +78,16 @@ recipe screen, next to the back button, visible to anonymous and
 registered viewers alike. It shares a link via the device share sheet
 (`navigator.share` with title/text/url); where that is unavailable it
 copies the text + link to the clipboard and confirms below the button.
-Shared text is the recipe name, a short clamped description, and a meta
-line (servings · prep time · ללא גלוטן / צמחוני when relevant); the URL
-is the `#/recipe/<id>` deep link, which opens anonymously. The link is
-built from origin+path only, so an invite query string never leaks into
-a shared link.
+Shared text is a short clamped description (it starts with the recipe
+name, so no separate title line), a meta line (servings · prep time ·
+ללא גלוטן / צמחוני when relevant), and the link on its own last line.
+The URL is the `/recipe/<id>` path route: the Worker serves the SPA
+shell with per-recipe Open Graph tags (`og:title`, `og:description`,
+`og:image` = the recipe photo, Twitter card), so chat link previews
+show the dish image, and the SPA loads the recipe from the path,
+anonymously. Legacy `#/recipe/<id>` hash links keep working. The link
+is built from the origin only, so an invite query string never leaks
+into a shared link.
 
 ## OurGroceries
 

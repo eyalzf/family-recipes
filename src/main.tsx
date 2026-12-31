@@ -259,24 +259,32 @@ function App() {
 
   const openRecipe = async (id: string) => {
     const j = await api(`/api/recipes/${id}`); setCurrent(j.recipe); setHistory(j.history); setView('recipe');
-    if (location.hash !== `#/recipe/${id}`) window.history.pushState(null, '', `#/recipe/${id}`);
+    const path = `/recipe/${encodeURIComponent(id)}`;
+    if (location.pathname !== path) window.history.pushState(null, '', path);
     window.scrollTo(0, 0);
   };
   const goList = () => {
     setView('list');
-    if (location.hash) window.history.pushState(null, '', location.pathname + location.search);
+    if (location.pathname !== '/' || location.hash)
+      window.history.pushState(null, '', '/' + location.search);
     window.scrollTo(0, 0);
   };
-  /* Deep link: #/recipe/<id> opens that recipe; back control returns to list. */
+  /* Deep link: /recipe/<id> (shareable, OG-tagged by the Worker) opens
+     that recipe; legacy #/recipe/<id> hash links keep working. */
   useEffect(() => {
-    const fromHash = () => {
-      const m = location.hash.match(/^#\/recipe\/(.+)$/);
+    const fromUrl = () => {
+      const m = location.pathname.match(/^\/recipe\/(.+)$/)
+        || location.hash.match(/^#\/recipe\/(.+)$/);
       if (m) openRecipe(decodeURIComponent(m[1])).catch(() => goList());
       else setView((v) => (v === 'recipe' ? 'list' : v));
     };
-    fromHash();
-    window.addEventListener('hashchange', fromHash);
-    return () => window.removeEventListener('hashchange', fromHash);
+    fromUrl();
+    window.addEventListener('hashchange', fromUrl);
+    window.addEventListener('popstate', fromUrl);
+    return () => {
+      window.removeEventListener('hashchange', fromUrl);
+      window.removeEventListener('popstate', fromUrl);
+    };
   }, []);
 
   return (
@@ -510,11 +518,13 @@ function PairingModal({ close, onDone }: any) {
 }
 
 /* Link sharing (external users): native share sheet where available,
-   clipboard fallback otherwise. Shared text: recipe name, short
-   description, servings/time/dietary meta; the deep link rides in the
-   share payload's url field (appended in the clipboard fallback).
-   The URL is built from origin+path only, so an invite query string in
-   the current address can never leak into a shared link. */
+   clipboard fallback otherwise. Shared text: short description (it
+   already starts with the recipe name, so no separate title line),
+   servings/time/dietary meta, then the link on its own last line.
+   The link is a /recipe/<id> path route (not a hash fragment) so the
+   Worker can serve per-recipe Open Graph tags and the link preview
+   image is the recipe photo. Built from origin only, so an invite
+   query string in the current address can never leak into a share. */
 function clampText(s: string, max = 140): string {
   const clean = (s || '').replace(/\s+/g, ' ').trim();
   if (clean.length <= max) return clean;
@@ -529,11 +539,12 @@ function recipeSharePayload(recipe: Recipe): { title: string; text: string; url:
     ...(recipe.glutenFree ? ['ללא גלוטן'] : []),
     ...(recipe.vegetarian ? ['צמחוני'] : []),
   ].join(' · ');
-  const lines = [recipe.title, clampText(recipe.description), meta].filter(Boolean);
+  const url = `${location.origin}/recipe/${encodeURIComponent(recipe.id)}`;
+  const lines = [clampText(recipe.description), meta, url].filter(Boolean);
   return {
     title: recipe.title,
     text: lines.join('\n'),
-    url: `${location.origin}${location.pathname}#/recipe/${encodeURIComponent(recipe.id)}`,
+    url,
   };
 }
 async function copyText(text: string): Promise<boolean> {
@@ -580,7 +591,7 @@ function RecipeView({ recipe, history, member, onBack, onEdit, reload, setNotice
         // Any other share failure falls through to the clipboard.
       }
     }
-    const copied = await copyText(`${payload.text}\n${payload.url}`);
+    const copied = await copyText(payload.text);
     setShareMsg(copied
       ? { kind: 'ok', text: 'הקישור למתכון הועתק. אפשר להדביק אותו בכל צ׳אט או מייל.' }
       : { kind: 'err', text: `לא הצלחנו להעתיק. הקישור למתכון: ${payload.url}` });

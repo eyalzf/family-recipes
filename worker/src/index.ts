@@ -1132,6 +1132,49 @@ app.post('/api/admin/og/disconnect', async (c) => {
   return c.json({ ok: true });
 });
 
+// ---- shareable recipe page: /recipe/<id> with Open Graph tags ----
+// Hash-fragment links never reach crawlers, so shared links use a path
+// route: the Worker serves the SPA shell with per-recipe og:title /
+// og:description / og:image (the recipe photo), and the SPA then loads
+// the recipe from the path. Anonymous viewing is allowed, so no auth.
+const escAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+  .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+app.get('/recipe/:id', async (c) => {
+  const shell = DIST_ASSETS['/index.html'];
+  if (!shell) return c.text('not found', 404);
+  const headers = { 'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate' };
+  const r = await c.env.DB.prepare('SELECT * FROM recipes WHERE id=?')
+    .bind(c.req.param('id')).first<any>().catch(() => null);
+  if (!r) return new Response(shell.body, { status: 404, headers });
+  const data = JSON.parse(r.data);
+  const origin = new URL(c.req.url).origin;
+  const title = String(data.title || r.title || 'מתכון');
+  const description = String(data.description || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const imageKey = Array.isArray(data.images) ? data.images[0] : null;
+  const image = imageKey
+    ? `${origin}/api/images/${String(imageKey).split('/').map(encodeURIComponent).join('/')}`
+    : `${origin}/icon-512.png`;
+  const url = `${origin}/recipe/${encodeURIComponent(r.id)}`;
+  const meta = [
+    `<meta name="description" content="${escAttr(description)}" />`,
+    `<meta property="og:type" content="article" />`,
+    `<meta property="og:site_name" content="ספר המתכונים המשפחתי" />`,
+    `<meta property="og:title" content="${escAttr(title)}" />`,
+    `<meta property="og:description" content="${escAttr(description)}" />`,
+    `<meta property="og:image" content="${escAttr(image)}" />`,
+    `<meta property="og:url" content="${escAttr(url)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escAttr(title)}" />`,
+    `<meta name="twitter:description" content="${escAttr(description)}" />`,
+    `<meta name="twitter:image" content="${escAttr(image)}" />`,
+  ].join('\n');
+  const html = shell.body
+    .replace(/<title>[^<]*<\/title>/, `<title>${escAttr(title)} · ספר המתכונים המשפחתי</title>`)
+    .replace('</head>', `${meta}\n</head>`);
+  return new Response(html, { headers });
+});
+
 // ---- static frontend (embedded at build time) ----
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };

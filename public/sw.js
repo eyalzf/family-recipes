@@ -40,8 +40,12 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       try {
         const fresh = await fetch(request);
-        const cache = await caches.open(CACHE);
-        cache.put('/', fresh.clone());
+        // Only the home shell refreshes the offline cache; a /recipe/<id>
+        // page carries per-recipe OG tags and must not replace it.
+        if (url.pathname === '/' && fresh.ok) {
+          const cache = await caches.open(CACHE);
+          cache.put('/', fresh.clone());
+        }
         return fresh;
       } catch {
         const cache = await caches.open(CACHE);
